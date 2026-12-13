@@ -62,9 +62,13 @@ and this project adheres to
   RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 in `serde_json`
   (1.0.154 → 1.0.157), and the yanked `serde`, `serde_core` and `serde_derive`
   (1.0.229 → 1.0.230), `ecdsa` (0.17.0 → 0.17.1) and `pin-project-lite` (0.2.17
-  → 0.2.19). RUSTSEC-2026-0620 in `curve25519-dalek` 4.1.3 remains: the fix is
-  in 5.1.0 or later, a major bump. It affects the AVX-512 backend, which the
-  crate only builds on a nightly rustc (x86_64); hodl builds on stable.
+  → 0.2.19). `curve25519-dalek` 4.1.3 → 5.1.0 (with `fiat-crypto` 0.2.9 →
+  0.3.0), which clears RUSTSEC-2026-0620, an AVX-512 scalar multiplication bug.
+  hodl's default build was never exposed: 4.1.3 only built the AVX-512 backend
+  on a nightly rustc, and 5.x builds it on stable only with AVX-512 target
+  features. The workspace now enables `precomputed-tables`, without which 5.1
+  fails to compile for such targets (`-C target-cpu=native` on an AVX-512 IFMA
+  CPU). Monero key derivation is pinned by a regression test recorded on 4.1.3.
 
 ### Changed
 

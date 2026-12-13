@@ -55,24 +55,16 @@ whose inputs changed, judged from the PR's changed files. Not started.
 
 ## Dependencies
 
-- **`cargo-deny` still fails on RUSTSEC-2026-0620 (`curve25519-dalek` 4.1.3),
-  which `main` cannot clear without a Cargo.toml change.** (2026-12-13.)
-  `hodl-chain-monero` requires `curve25519-dalek = "4"` (workspace
-  `Cargo.toml`), so `cargo update` cannot move it. The patched range is
-  `>= 5.1.0`, and the advisory lists everything up to `5.0.0` as affected, so
-  the target is 5.1, not 5.0. The bug is in the AVX-512 (ifma) backend, which
-  the crate selects at runtime by CPU feature detection (`avx512ifma` and
-  `avx512vl`), but only on a nightly rustc: in 4.1.3 `build.rs` picks the simd
-  backend by default on x86_64 and sets the `nightly` cfg whenever rustc is
-  nightly. hodl is unaffected because it builds on stable (`rust-toolchain.toml`
-  pins 1.95.0, CI uses stable). A nightly source build on an AVX-512 CPU would
-  be affected, and Monero does scalar multiplication on chain-supplied points.
-  Only x86_64 is in scope. The owner either takes the 5.1 major (a new slice:
-  `hodl-chain-monero` call sites, and `deny.toml`'s note on the second
-  RustCrypto generation) or adds `RUSTSEC-2026-0620` to `deny.toml`'s `ignore`
-  list with a reason like: "AVX-512 backend is only compiled on nightly rustc,
-  on x86_64; hodl builds on pinned stable". Until one lands, `deny` stays red
-  and `build` and the release jobs stay gated.
+- **No external known vector for the Monero (Ledger scheme) derivation.**
+  (2026-12-13.) `derive_keys` (`m/44'/128'/0'/0/0`, keccak256, `sc_reduce32`
+  chain) is only pinned by `abandon_seed_matches_pre_dalek5_derivation`, a
+  regression value recorded from hodl on `curve25519-dalek` 4.1.3, and by
+  structural tests; `standard_address_shape` keeps its TODO. Searches found no
+  published vector. Candidate sources, none checked: the `LedgerHQ/app-monero`
+  tests and docs, Cake Wallet and Monerujo test fixtures, or a Ledger device or
+  Speculos run on a known seed (a real-implementation derivation, not a
+  published vector). bip-utils is not a source: its Monero support uses BIP-44
+  plus SLIP-0010, a different scheme that does not match the official wallets.
 - **The next `cargo update` or cut must handle `ureq` 3.6's `aws-lc-rs`
   default.** (2026-12-13.) `ureq` 3.6.0 defaults `rustls` to the `aws-lc-rs`
   provider (and adds `aws-lc-sys`, a C build, on every target), while
@@ -95,7 +87,6 @@ whose inputs changed, judged from the PR's changed files. Not started.
   - `chacha20poly1305` 0.10 → 0.11 (`aead` 0.6, `cipher` 0.5): the wallet file's
     cipher. Same check: an existing file must still decrypt. It also drops the
     `chacha20` 0.9 skip, beside `rand` 0.10's `chacha20` 0.10.
-  - `curve25519-dalek` 4 → 5: Monero.
   - `bls12_381` 0.8 → 0.9: Navio. Moves `ff` / `group` to 0.14, but 0.9 is still
     on `digest` 0.10.
   - No release yet: `bs58` 0.5.1 (its latest) uses `sha2` 0.10, `ring` uses

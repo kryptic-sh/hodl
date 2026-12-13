@@ -143,4 +143,36 @@ mod tests {
             "mainnet address must start with '4', got: {addr}"
         );
     }
+
+    // Regression pin, NOT an externally verified vector. These values were
+    // recorded from hodl itself on curve25519-dalek 4.1.3 (origin/main before
+    // the 5.x upgrade) for the "abandon ... about" seed. It guards the dalek
+    // upgrade and later refactors against a change in derived output; it does
+    // not prove the derivation matches Ledger or Cake Wallet.
+    #[test]
+    fn abandon_seed_matches_pre_dalek5_derivation() {
+        let keys = derive_keys(&seed_bytes()).unwrap();
+        let spend_pub = pubkey_from_secret(&keys.spend);
+        let view_pub = pubkey_from_secret(&keys.view);
+        assert_eq!(
+            hex::encode(keys.spend),
+            "3b094ca7218f175e91fa2402b4ae239a2fe8262792a3e718533a1a357a1e4109"
+        );
+        assert_eq!(
+            hex::encode(keys.view),
+            "0f3fe25d0c6d4c94dde0c0bcc214b233e9c72927f813728b0f01f28f9d5e1201"
+        );
+        assert_eq!(
+            hex::encode(spend_pub),
+            "dae41d6b13568fdd71ec3d20c2f614c65fe819f36ca5da8d24df3bd89b2bad9d"
+        );
+        assert_eq!(
+            hex::encode(view_pub),
+            "865cbfab852a1d1ccdfc7328e4dac90f78fc2154257d07522e9b79e637326dfa"
+        );
+        assert_eq!(
+            standard_address(&spend_pub, &view_pub, 18),
+            "49vDbkSo7eve3J41sBdjvjaBUyz8qHohsQcGtRf63qEUTMBvmA45fpp5pSacMdSg7A3b71RejLzB8EkGbfjp5PELVF2N4Zn"
+        );
+    }
 }
