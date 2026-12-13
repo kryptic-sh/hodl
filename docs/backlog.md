@@ -22,6 +22,19 @@ whose inputs changed, judged from the PR's changed files. Not started.
 
 ## CI
 
+- **Parked: clearing the red `cargo-deny` job, on branch
+  `wip-deny-advisories`.** (2026-12-13.) CI on 21c9953 (run 49102549509) is red
+  in `cargo-deny` only: RUSTSEC-2026-0620 (`curve25519-dalek`),
+  RUSTSEC-2026-0649, 0650 and 0659 (`serde_json`), and yanked `serde_core`,
+  `ecdsa`, `pin-project-lite`, `serde` and `serde_derive`. It was green on
+  2026-11-28; the advisories are new, not caused by the migration. Because
+  `build` needs `deny`, no release can go out, and `rehearse-release` (which
+  also needs `deny`) is skipped. The branch holds a `cargo update` the coder ran
+  before being stopped: unverified, no cargo-deny run, no gate, and the planned
+  change dropping `deny` from `rehearse-release`'s `needs` is not made. Resume
+  with a fresh coder: verify the update clears the advisories with cargo-deny
+  0.22.x, run the gate, drop `deny` from `rehearse-release`'s `needs`, add a
+  changelog entry; anything needing a new major goes to the owner.
 - **Unverified until the next tag: the release jobs now run on the shared
   actions.** The Alpine job (`alpine`) and the release notes (`github-release`)
   call `kryptic-sh/actions` at `v0.3.0`; `rehearse-release` dry-runs the notes
