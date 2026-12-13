@@ -22,6 +22,29 @@ whose inputs changed, judged from the PR's changed files. Not started.
 
 ## CI
 
+- **Unverified until the next tag: the release jobs now run on the shared
+  actions.** The Alpine job (`alpine`) and the release notes (`github-release`)
+  call `kryptic-sh/actions` at `v0.3.0`; `rehearse-release` dry-runs the notes
+  on every push to `main`. The new `preflight` job, the `needs` and `if` gating
+  and the `release` environment on `aur-bin` and `brew-tap` have only been
+  checked with actionlint and by running the scripts locally. Only a tag run
+  proves them, and tags cannot be moved. The next release is the proof, checked
+  by hand (the `.apk` is on the release, the notes are the changelog section,
+  the AUR and tap pushes ran in the `release` environment) until a
+  `release-verify` action exists.
+- **Move the rest of the release jobs onto shared actions.** `aur-bin` and
+  `brew-tap` still carry their own steps because their actions do not exist yet;
+  migrate each when it is tagged in `kryptic-sh/actions`. The check jobs (`fmt`,
+  `clippy`, `test`) stay as they are until shared `rust-setup` and `ci-verdict`
+  actions exist; `ci.yml` has no summary job to require, which the entry above
+  on scoping PR CI says it wants.
+- **The `deny` job still runs `EmbarkStudios/cargo-deny-action@v2`, not the
+  shared `cargo-deny` action.** The command is the same
+  (`cargo deny --all-features check`), but the shared action pins cargo-deny
+  `0.22.3` and installs no toolchain. CI's Embark action bundled `0.22.2` in the
+  2026-11-28 run on `main`, and `deny.toml` has only been run locally with
+  `0.19.7`; moving needs a run with the pinned version and a toolchain step for
+  `rust-toolchain.toml`.
 - **Add a cargo-audit job to CI.** (2026-11-28.) The owner wants every
   kryptic-sh repo we own to run both cargo-deny and cargo-audit in CI. This one
   runs cargo-deny (`.github/workflows/ci.yml`) but has no cargo-audit job. lyr's

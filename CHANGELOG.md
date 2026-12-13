@@ -46,6 +46,15 @@ and this project adheres to
   the next edit. The stale entry is dropped, the rest kept, and a book that
   genuinely fails to parse no longer opens at all — it can't be overwritten by
   an edit.
+- The Alpine `.apk` release package is built by the shared `alpine-apk` action
+  in a pinned Alpine image instead of an unpinned `alpine:latest`, whose abuild
+  3.18 moved its signing keys and would have failed the next `.apk`. It installs
+  the same files (`/usr/bin/hodl`, the licence and the README). A prerelease tag
+  (`v1.2.3-rc1`) does not build an `.apk`, as an Alpine package version cannot
+  hold a hyphen.
+- A `workflow_dispatch` run from a branch builds the release matrix and goes
+  green without uploading anything. It used to fail at the upload step, which
+  needs a tag; the upload steps now run only on a `v*` ref.
 
 ### Changed
 
@@ -113,6 +122,13 @@ and this project adheres to
 - Navio's scan cache moved to its own `navio.cache` filename. A `nav.cache`
   written by an older NavCoin install holds a different chain's addresses and
   balances, so it is now ignored rather than hydrated as Navio.
+- The GitHub release notes are the changelog's section for the tag, replacing
+  GitHub's generated notes. The release jobs now wait for every check job
+  (`fmt`, `clippy`, `deny` and `test`), and a `preflight` job checks the tag
+  against the workspace version and the changelog's section before the build
+  makes anything public. The AUR, Homebrew and Alpine jobs run only after the
+  release notes succeed, and the AUR and Homebrew jobs run in the `release`
+  environment.
 
 ### Known limitations
 
