@@ -56,6 +56,16 @@ and this project adheres to
   green without uploading anything. It used to fail at the upload step, which
   needs a tag; the upload steps now run only on a `v*` ref.
 
+### Security
+
+- Dependencies updated to clear the advisories that turned `cargo-deny` red:
+  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 in `serde_json`
+  (1.0.154 → 1.0.157), and the yanked `serde`, `serde_core` and `serde_derive`
+  (1.0.229 → 1.0.230), `ecdsa` (0.17.0 → 0.17.1) and `pin-project-lite` (0.2.17
+  → 0.2.19). RUSTSEC-2026-0620 in `curve25519-dalek` 4.1.3 remains: the fix is
+  in 5.1.0 or later, a major bump. It affects the AVX-512 backend, which the
+  crate only builds on a nightly rustc (x86_64); hodl builds on stable.
+
 ### Changed
 
 - Updated the `hjkl-*` crates to 0.46.0 together (`hjkl-config` and

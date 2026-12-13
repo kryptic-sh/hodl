@@ -22,19 +22,6 @@ whose inputs changed, judged from the PR's changed files. Not started.
 
 ## CI
 
-- **Parked: clearing the red `cargo-deny` job, on branch
-  `wip-deny-advisories`.** (2026-12-13.) CI on 21c9953 (run 49102549509) is red
-  in `cargo-deny` only: RUSTSEC-2026-0620 (`curve25519-dalek`),
-  RUSTSEC-2026-0649, 0650 and 0659 (`serde_json`), and yanked `serde_core`,
-  `ecdsa`, `pin-project-lite`, `serde` and `serde_derive`. It was green on
-  2026-11-28; the advisories are new, not caused by the migration. Because
-  `build` needs `deny`, no release can go out, and `rehearse-release` (which
-  also needs `deny`) is skipped. The branch holds a `cargo update` the coder ran
-  before being stopped: unverified, no cargo-deny run, no gate, and the planned
-  change dropping `deny` from `rehearse-release`'s `needs` is not made. Resume
-  with a fresh coder: verify the update clears the advisories with cargo-deny
-  0.22.x, run the gate, drop `deny` from `rehearse-release`'s `needs`, add a
-  changelog entry; anything needing a new major goes to the owner.
 - **Unverified until the next tag: the release jobs now run on the shared
   actions.** The Alpine job (`alpine`) and the release notes (`github-release`)
   call `kryptic-sh/actions` at `v0.3.0`; `rehearse-release` dry-runs the notes
@@ -68,6 +55,34 @@ whose inputs changed, judged from the PR's changed files. Not started.
 
 ## Dependencies
 
+- **`cargo-deny` still fails on RUSTSEC-2026-0620 (`curve25519-dalek` 4.1.3),
+  which `main` cannot clear without a Cargo.toml change.** (2026-12-13.)
+  `hodl-chain-monero` requires `curve25519-dalek = "4"` (workspace
+  `Cargo.toml`), so `cargo update` cannot move it. The patched range is
+  `>= 5.1.0`, and the advisory lists everything up to `5.0.0` as affected, so
+  the target is 5.1, not 5.0. The bug is in the AVX-512 (ifma) backend, which
+  the crate selects at runtime by CPU feature detection (`avx512ifma` and
+  `avx512vl`), but only on a nightly rustc: in 4.1.3 `build.rs` picks the simd
+  backend by default on x86_64 and sets the `nightly` cfg whenever rustc is
+  nightly. hodl is unaffected because it builds on stable (`rust-toolchain.toml`
+  pins 1.95.0, CI uses stable). A nightly source build on an AVX-512 CPU would
+  be affected, and Monero does scalar multiplication on chain-supplied points.
+  Only x86_64 is in scope. The owner either takes the 5.1 major (a new slice:
+  `hodl-chain-monero` call sites, and `deny.toml`'s note on the second
+  RustCrypto generation) or adds `RUSTSEC-2026-0620` to `deny.toml`'s `ignore`
+  list with a reason like: "AVX-512 backend is only compiled on nightly rustc,
+  on x86_64; hodl builds on pinned stable". Until one lands, `deny` stays red
+  and `build` and the release jobs stay gated.
+- **The next `cargo update` or cut must handle `ureq` 3.6's `aws-lc-rs`
+  default.** (2026-12-13.) `ureq` 3.6.0 defaults `rustls` to the `aws-lc-rs`
+  provider (and adds `aws-lc-sys`, a C build, on every target), while
+  `hodl-chain-bitcoin` enables `rustls/ring`. With both providers built,
+  `ClientConfig::builder()` in `electrum_tls_config`
+  (`crates/hodl-chain-bitcoin/src/electrum.rs`) cannot pick a process default
+  and panics on the first Electrum TLS connect (traced in source, not run).
+  `Cargo.lock` stays on `ureq` 3.5.2 for now. Moving needs either `ureq` with
+  `default-features = false` and `rustls-no-provider` plus an explicitly
+  installed provider, or moving hodl to `aws-lc-rs` on purpose.
 - **Two RustCrypto generations are in the tree.** `k256` 0.14 and `bip32` 0.6
   (moved on 2026-10-27 to clear RUSTSEC-2026-0387 in `crypto-bigint` 0.5) are on
   `digest` 0.11 / `rand_core` 0.10, while other dependencies are still on

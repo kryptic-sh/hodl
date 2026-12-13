@@ -540,7 +540,8 @@ jobs:
   rehearse-release:
     name: Rehearse the release
     if: github.ref == 'refs/heads/main'
-    needs: [fmt, clippy, deny, test]
+    # No `deny`: the dry runs do not depend on the advisory database.
+    needs: [fmt, clippy, test]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
