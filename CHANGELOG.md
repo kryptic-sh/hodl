@@ -72,6 +72,12 @@ and this project adheres to
 
 ### Changed
 
+- The AUR (`hodl-bin`) and Homebrew publishes run on the shared `aur-bin` and
+  `brew-tap` actions of `kryptic-sh/actions` (`v0.6.0`), which generate the
+  PKGBUILD, `.SRCINFO` and formula from the release's `.sha256` assets and check
+  them (the AUR in an Arch container, the formula with `brew style`) before the
+  push. `pkg/aur/PKGBUILD-bin.in` and `pkg/homebrew/hodl.rb.in` are gone. A
+  prerelease tag no longer publishes to either channel.
 - Updated the `hjkl-*` crates to 0.46.0 together (`hjkl-config` and
   `hjkl-splash` from 0.27, `hjkl-form` and `hjkl-picker` from 0.3,
   `hjkl-clipboard` from 0.4), which brings hjkl's vim-compatibility fixes to
