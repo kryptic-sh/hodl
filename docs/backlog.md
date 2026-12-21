@@ -24,7 +24,7 @@ whose inputs changed, judged from the PR's changed files. Not started.
 
 - **Unverified until the next tag: the release jobs run on the shared actions.**
   The Alpine job (`alpine`), the release notes (`github-release`), `aur-bin` and
-  `brew-tap` call `kryptic-sh/actions`, pinned by commit to `v0.6.4`. The
+  `brew-tap` call `kryptic-sh/actions`, pinned by commit to `v0.7.0`. The
   `build` matrix runs as a dry run on every non-PR push, and on a tag its
   archives go to `github-release` as artifacts, which creates the release from
   them (the handoff is new and only a tag run exercises it). `rehearse-release`

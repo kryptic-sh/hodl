@@ -21,7 +21,7 @@ Roadmap tracked in [GitHub issues](https://github.com/kryptic-sh/hodl/issues).
   Ethereum, BNB Smart Chain, Monero. BIP-39 seed, BIP-32/44/49/84/86 derivation.
 - Local-only key storage, ChaCha20-Poly1305 vault under Argon2id. Never phones
   home.
-- Cross-platform: Linux, macOS, Windows.
+- Cross-platform: Linux, macOS (Apple Silicon), Windows.
 
 ## Layout
 
@@ -43,7 +43,7 @@ hodl/
 
 ## Install
 
-**macOS (Homebrew)**
+**macOS on Apple Silicon (Homebrew)**
 
 ```bash
 brew install kryptic-sh/tap/hodl

@@ -150,6 +150,13 @@ and this project adheres to
   release notes succeed, and the AUR and Homebrew jobs run in the `release`
   environment.
 
+### Removed
+
+- Intel macOS (`x86_64-apple-darwin`) release archives and Homebrew support.
+  From the next release hodl ships macOS builds for Apple Silicon only: the
+  release has no `hodl-<tag>-x86_64-apple-darwin.tar.gz` and the Homebrew
+  formula installs on Apple Silicon only (`depends_on arch: :arm64`).
+
 ### Known limitations
 
 - Navio support covers the **transparent** side only: balance, history, receive
