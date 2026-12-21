@@ -56,6 +56,16 @@ whose inputs changed, judged from the PR's changed files. Not started.
 
 ## Dependencies
 
+- **`deny.toml` `targets` leaves out the shipped Windows target.** (2026-12-22.)
+  The comment above `[graph] targets` says the list is the targets hodl ships
+  and that the Windows subtree `keyring`'s `windows-native` pulls in is never
+  built on them. But `build` ships `x86_64-pc-windows-msvc`, so `cargo deny`
+  never checks that subtree's advisories, licenses or bans. Owner's call: add
+  the Windows target (may turn `cargo deny check` red until the subtree is
+  cleared) or reword the comment to say Windows is deliberately unchecked. Found
+  while dropping the Intel macOS target; not changed then, since it predates
+  that change.
+
 - **No external known vector for the Monero (Ledger scheme) derivation.**
   (2026-12-13.) `derive_keys` (`m/44'/128'/0'/0/0`, keccak256, `sc_reduce32`
   chain) is only pinned by `abandon_seed_matches_pre_dalek5_derivation`, a
