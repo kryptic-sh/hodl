@@ -13,12 +13,9 @@ name = "hodl"
 path = "src/main.rs"
 
 [dependencies]
-hodl-core.workspace = true
 hodl-tui.workspace = true
-hodl-config.workspace = true
 hodl-wallet.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-zeroize.workspace = true

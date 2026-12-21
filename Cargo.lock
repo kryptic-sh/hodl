@@ -1773,13 +1773,10 @@ version = "0.7.1"
 dependencies = [
  "anyhow",
  "clap",
- "hodl-config",
- "hodl-core",
  "hodl-tui",
  "hodl-wallet",
  "tracing",
  "tracing-subscriber",
- "zeroize",
 ]
 
 [[package]]
@@ -1799,9 +1796,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "socks",
- "thiserror 2.0.21",
  "tracing",
- "zeroize",
 ]
 
 [[package]]
@@ -1815,7 +1810,6 @@ dependencies = [
  "k256",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "tiny-keccak",
  "tracing",
  "ureq",
@@ -1832,7 +1826,6 @@ dependencies = [
  "hodl-core",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "tiny-keccak",
  "tracing",
  "ureq",
@@ -1914,7 +1907,6 @@ dependencies = [
  "hjkl-config",
  "keyring",
  "rand 0.10.3",
- "ripemd",
  "serde",
  "sha2 0.11.1",
  "tempfile",

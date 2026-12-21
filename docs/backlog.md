@@ -24,9 +24,12 @@ whose inputs changed, judged from the PR's changed files. Not started.
 
 - **Unverified until the next tag: the release jobs run on the shared actions.**
   The Alpine job (`alpine`), the release notes (`github-release`), `aur-bin` and
-  `brew-tap` call `kryptic-sh/actions` at `v0.6.0`. `rehearse-release` dry-runs
-  the notes and the Alpine package on every push to `main`, and the AUR and
-  Homebrew channels whenever the current version's release exists (the bump
+  `brew-tap` call `kryptic-sh/actions`, pinned by commit to `v0.6.4`. The
+  `build` matrix runs as a dry run on every non-PR push, and on a tag its
+  archives go to `github-release` as artifacts, which creates the release from
+  them (the handoff is new and only a tag run exercises it). `rehearse-release`
+  dry-runs the notes and the Alpine package on every push to `main`, and the AUR
+  and Homebrew channels whenever the current version's release exists (the bump
   commit's own run, before its tag, skips them). The `preflight` job, the
   `needs` and `if` gating, the `release` environment, the SSH keys and the first
   real push through `aur-bin` and `brew-tap` have only been checked by dry runs
@@ -35,9 +38,7 @@ whose inputs changed, judged from the PR's changed files. Not started.
   notes are the changelog section, the AUR and tap pushes ran in the `release`
   environment) until a `release-verify` action exists.
 - **Move the check jobs onto shared actions.** `fmt`, `clippy` and `test` stay
-  as they are until shared `rust-setup` and `ci-verdict` actions are adopted
-  here; `ci.yml` has no summary job to require, which the entry above on scoping
-  PR CI says it wants.
+  as they are until the shared `rust-setup` action is adopted here.
 - **The `deny` job still runs `EmbarkStudios/cargo-deny-action@v2`, not the
   shared `cargo-deny` action.** The command is the same
   (`cargo deny --all-features check`), but the shared action pins cargo-deny
