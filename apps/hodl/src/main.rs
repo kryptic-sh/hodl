@@ -22,7 +22,9 @@ use hodl_wallet::{WalletMeta, keyring as wallet_keyring};
 const LONG_ABOUT: &str = concat!(
     "\n",
     include_str!("../../../crates/hodl-tui/src/splash/art.txt"),
-    "\nLight crypto wallet — TUI · v",
+    "\n",
+    env!("CARGO_PKG_DESCRIPTION"),
+    " · v",
     env!("CARGO_PKG_VERSION"),
 );
 
@@ -30,7 +32,7 @@ const LONG_ABOUT: &str = concat!(
 #[command(
     name = "hodl",
     version,
-    about = "Light crypto wallet — TUI",
+    about,
     long_about = LONG_ABOUT,
 )]
 struct Cli {

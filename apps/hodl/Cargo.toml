@@ -1,6 +1,7 @@
 [package]
 name = "hodl"
 version.workspace = true
+description = "Light crypto wallet for the terminal"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

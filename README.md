@@ -1,12 +1,12 @@
 # hodl
 
-Light crypto wallet. TUI. Rust + ratatui.
+Light crypto wallet for the terminal.
 
 [![CI](https://github.com/kryptic-sh/hodl/actions/workflows/ci.yml/badge.svg)](https://github.com/kryptic-sh/hodl/actions/workflows/ci.yml)
 [![Electrum Smoke](https://github.com/kryptic-sh/hodl/actions/workflows/smoke.yml/badge.svg)](https://github.com/kryptic-sh/hodl/actions/workflows/smoke.yml)
 [![release](https://img.shields.io/github/v/release/kryptic-sh/hodl)](https://github.com/kryptic-sh/hodl/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Website](https://img.shields.io/badge/website-kryptic.sh%2Fhodl-7ee787)](https://www.kryptic.sh/hodl/)
+[![Website](https://img.shields.io/badge/website-kryptic.sh%2Fprojects%2Fhodl-7ee787)](https://www.kryptic.sh/projects/hodl/)
 
 ## Status
 

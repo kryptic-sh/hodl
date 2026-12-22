@@ -20,7 +20,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/kryptic-sh/hodl"
-homepage = "https://hodl.kryptic.sh"
+homepage = "https://www.kryptic.sh/projects/hodl/"
 authors = ["mxaddict <mxaddict@kryptic.sh>"]
 
 [workspace.dependencies]
