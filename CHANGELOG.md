@@ -154,8 +154,8 @@ and this project adheres to
   written by an older NavCoin install holds a different chain's addresses and
   balances, so it is now ignored rather than hydrated as Navio.
 - The GitHub release notes are the changelog's section for the tag, replacing
-  GitHub's generated notes. The release jobs now wait for every check job
-  (`fmt`, `clippy`, `deny` and `test`), and a `preflight` job checks the tag
+  GitHub's generated notes. The release jobs now wait for every check job (one
+  each for Linux, Windows and macOS), and a `preflight` job checks the tag
   against the workspace version and the changelog's section before the build
   makes anything public. The AUR, Homebrew and Alpine jobs run only after the
   release notes succeed, and the AUR and Homebrew jobs run in the `release`

@@ -35,68 +35,58 @@ concurrency:
     github.ref_type == 'branch') }}
 
 jobs:
-  fmt:
-    name: rustfmt
+  # The checks that run on every OS are one job per OS, because macOS runners
+  # are scarce and a job per check queues for one each time. `rust-checks` runs
+  # clippy, the build, the tests and the doc tests, and a failing check does not
+  # stop the others. Formatting, cargo-machete and cargo-deny run in this job
+  # only.
+  #
+  # `toolchain` overrides the older release rust-toolchain.toml pins: these
+  # checks and the release builds both use the latest stable.
+  #
+  # The tests run without `--all-features`: hodl-wallet's `keyring` feature
+  # reaches the OS keyring, and no binary turns it on. Its code is linted by the
+  # second clippy run here, and the stubs that replace it by the first.
+  linux:
+    name: Linux (fmt, clippy, tests, machete, deny)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - id: checks
+        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           toolchain: stable
-          components: rustfmt
-          cache: false
-      - run: rustup update --no-self-update stable
-      - run: cargo fmt --all --check
+          nextest-args: --no-fail-fast
+          cache-on-failure: "false"
+          clippy-feature-sets: --all-features
+          fmt: "true"
+          machete: "true"
+          deny: "true"
 
-  clippy:
-    name: clippy
-    runs-on: ubuntu-latest
+  # `windows` and `macos` run the `linux` job's checks that depend on the OS.
+  windows:
+    name: Windows (clippy, tests)
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - id: checks
+        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           toolchain: stable
-          components: clippy
-          cache: false
-      - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets --all-features -- -D warnings
+          nextest-args: --no-fail-fast
+          cache-on-failure: "false"
 
-  machete:
-    name: cargo-machete (unused deps)
-    runs-on: ubuntu-latest
+  macos:
+    name: macOS (clippy, tests)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: kryptic-sh/actions/machete@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
-
-  deny:
-    name: cargo-deny
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check
-          arguments: --all-features
-
-  test:
-    name: test ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - id: checks
+        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
           toolchain: stable
-          cache: false
-      - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@nextest
-      - run: cargo nextest run --workspace --locked --no-fail-fast
-      - run: cargo test --workspace --locked --doc
+          nextest-args: --no-fail-fast
+          cache-on-failure: "false"
 
   # A bad tag must fail before anything is public, and the tag-only
   # `github-release` job makes the release public from `build`'s archives. On a
@@ -139,7 +129,7 @@ jobs:
     # Every check job gates it, because the release is created from its
     # archives: one red check skips the build and everything after it. So
     # does the preflight, which runs the tag and changelog checks first.
-    needs: [fmt, clippy, machete, deny, test, preflight]
+    needs: [linux, windows, macos, preflight]
     # Packaging is a dry run on every non-PR push and manual run, so a broken
     # target is found before a tag, not on it: the cross-platform binary
     # matrix builds and archives on each. Only the upload step below is gated
@@ -404,8 +394,9 @@ jobs:
   rehearse-release:
     name: Rehearse the release
     if: github.ref == 'refs/heads/main'
-    # No `deny`: the dry runs do not depend on the advisory database.
-    needs: [fmt, clippy, test]
+    # `linux` includes cargo-deny, so a new advisory skips the rehearsal too,
+    # though the dry runs do not depend on the advisory database.
+    needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -494,8 +485,7 @@ jobs:
   # release run reports them itself.
   ci-result:
     name: CI result
-    needs:
-      [fmt, clippy, machete, deny, test, preflight, build, rehearse-release]
+    needs: [linux, windows, macos, preflight, build, rehearse-release]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -41,22 +41,17 @@ whose inputs changed, judged from the PR's changed files. Not started.
   `.apk` is on the release, the notes are the changelog section, the AUR and tap
   pushes ran in the `release` environment) until a `release-verify` action
   exists.
-- **Move the check jobs onto shared actions.** `fmt`, `clippy` and `test` stay
-  as they are until the shared `rust-setup` action is adopted here.
-- **The `deny` job still runs `EmbarkStudios/cargo-deny-action@v2`, not the
-  shared `cargo-deny` action.** The command is the same
-  (`cargo deny --all-features check`), but the shared action pins cargo-deny
-  `0.22.3` and installs no toolchain. CI's Embark action bundled `0.22.2` in the
-  2026-11-28 run on `main`, and `deny.toml` has only been run locally with
-  `0.19.7`; moving needs a run with the pinned version and a toolchain step for
-  `rust-toolchain.toml`.
-- **Add a cargo-audit job to CI.** (2026-11-28.) The owner wants every
-  kryptic-sh repo we own to run both cargo-deny and cargo-audit in CI. This one
-  runs cargo-deny (`.github/workflows/ci.yml`) but has no cargo-audit job. lyr's
-  `.github/workflows/ci.yml` is the model: an `audit` job on `ubuntu-latest`
-  that installs `cargo-audit` with `taiki-e/install-action@v2` and runs plain
-  `cargo audit`, which fails only on vulnerabilities (unmaintained and yanked
-  crates are warnings).
+- **Turn on cargo-audit in CI.** (Asked 2026-11-28, checked 2026-12-22.) The
+  owner wants every kryptic-sh repo we own to run both cargo-deny and
+  cargo-audit in CI. This one runs only cargo-deny, in the `linux` job of
+  `.github/workflows/ci.yml`; `audit: "true"` on that job's `rust-checks` step
+  adds the other. It would fail today: `cargo audit` reads all of `Cargo.lock`,
+  which lists optional dependencies no build turns on (so cargo-deny passes),
+  and comparing it with the advisory database found RUSTSEC-2026-0594 (`cookie`
+  0.18.2, fixed in 0.18.3), RUSTSEC-2026-0477 (`openssl` 0.10.79, fixed in
+  0.10.80) and RUSTSEC-2026-0592 (`url` 2.5.8, fixed in 2.5.9). Update those
+  three in the lockfile first, then turn it on. `cargo audit` itself has not
+  been run.
 
 ## Dependencies
 

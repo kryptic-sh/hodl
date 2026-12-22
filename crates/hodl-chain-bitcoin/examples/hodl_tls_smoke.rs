@@ -19,22 +19,21 @@ fn main() {
 
     // Navio ElectrumX. nav-io/navio-electrum ships this as its only mainnet
     // server; the 40002 in its DEFAULT_PORTS is not what servers.json lists.
-    for (host, port) in [("electrum.nav.io", 50002)] {
-        // Pass `pinned = None` → always acts as first connect (TOFU pin).
-        match ElectrumClient::connect_tls(host, port, None) {
-            Ok((mut c, new_fp)) => {
-                if let Some(fp) = new_fp {
-                    println!("PIN  {host}:{port} -> fingerprint: {fp}");
-                }
-                match c.server_version("hodl", "1.4") {
-                    Ok((srv, ver)) => println!("OK   {host}:{port} -> {srv} / {ver}"),
-                    Err(e) => println!("VERS {host}:{port} -> {e}"),
-                }
+    let (host, port) = ("electrum.nav.io", 50002);
+    // Pass `pinned = None` → always acts as first connect (TOFU pin).
+    match ElectrumClient::connect_tls(host, port, None) {
+        Ok((mut c, new_fp)) => {
+            if let Some(fp) = new_fp {
+                println!("PIN  {host}:{port} -> fingerprint: {fp}");
             }
-            Err(e) => {
-                println!("CONN {host}:{port} -> {e}");
-                exit_code = 1;
+            match c.server_version("hodl", "1.4") {
+                Ok((srv, ver)) => println!("OK   {host}:{port} -> {srv} / {ver}"),
+                Err(e) => println!("VERS {host}:{port} -> {e}"),
             }
+        }
+        Err(e) => {
+            println!("CONN {host}:{port} -> {e}");
+            exit_code = 1;
         }
     }
 
