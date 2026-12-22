@@ -48,10 +48,6 @@ allow-wildcard-paths = true
 #   chacha20poly1305 (whose chacha20 0.9 sits beside rand 0.10's 0.10)
 #   and bls12_381 0.9 (ff and group 0.14) have releases on the new
 #   generation; docs/backlog.md tracks moving them.
-# - hashbrown 0.16: ratatui-core (0.1.2, its latest) requires it, while
-#   indexmap is on 0.17.
-# - miniz_oxide 0.8: flate2 1.1.9 under ureq 3, beside hjkl-clipboard's 0.9.
-#   flate2 1.1.10 moves to 0.9 but also switches its backend to zlib-rs.
 # - signal-hook 0.3: crossterm 0.29 (its latest), which hodl reads the
 #   terminal through, beside ttyr's 0.4 under the hjkl -tui crates.
 skip = [
@@ -67,8 +63,6 @@ skip = [
     { crate = "hmac@0.12" },
     { crate = "rand_core@0.6" },
     { crate = "sha2@0.10" },
-    { crate = "hashbrown@0.16" },
-    { crate = "miniz_oxide@0.8" },
     { crate = "signal-hook@0.3" },
 ]
 
