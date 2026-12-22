@@ -85,12 +85,14 @@ pub enum SendAction {
 ///
 /// Per chain:
 /// - BTC / BTC-testnet / LTC / Navio: bech32 segwit v0 (P2WPKH) preferred,
-///   legacy P2PKH base58check accepted as fallback.
+///   legacy base58check (P2PKH or P2SH) accepted as fallback.
 /// - Navio additionally rejects BLSCT (`nav1…`) addresses with a specific
-///   message: hodl can derive and display them but cannot yet build the
-///   confidential transaction that pays one.
-/// - DOGE: legacy P2PKH base58check only — DOGE never deployed bech32.
-/// - BCH: CashAddr (`bitcoincash:q…`) only — BCH replaced base58 P2PKH.
+///   message: hodl cannot yet build the confidential transaction that pays
+///   one.
+/// - DOGE: base58check P2PKH or P2SH — DOGE never deployed bech32. Signing
+///   accepts P2PKH only.
+/// - BCH: CashAddr only — BCH replaced base58 P2PKH. This checks the
+///   `bitcoincash:` prefix and length; signing accepts P2PKH (`q…`) only.
 /// - ETH / BSC: EIP-55 hex.
 /// - Monero: not yet implemented.
 ///
@@ -116,7 +118,7 @@ pub fn validate_recipient(s: &str, chain: ChainId) -> std::result::Result<(), St
         Bitcoin => validate_for_chain(s, &BtcNetworkParams::BITCOIN_MAINNET),
         BitcoinTestnet => validate_for_chain(s, &BtcNetworkParams::BITCOIN_TESTNET),
         Litecoin => validate_for_chain(s, &BtcNetworkParams::LITECOIN_MAINNET),
-        // Dogecoin: legacy P2PKH only — DOGE never deployed bech32.
+        // Dogecoin: base58 only — DOGE never deployed bech32.
         Dogecoin => validate_base58_for_chain(s, &BtcNetworkParams::DOGECOIN_MAINNET),
         BitcoinCash => {
             if !s.starts_with("bitcoincash:") {
