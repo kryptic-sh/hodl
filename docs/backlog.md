@@ -72,17 +72,6 @@ The form moves focus back on `Key::Tab` with `shift` set. Found by reading
   checked by hand (the `.apk` is on the release, the notes are the changelog
   section, the AUR and tap pushes ran in the `release` environment) until a
   `release-verify` action exists.
-- **Turn on cargo-audit in CI.** (Asked 2026-11-28, checked 2026-12-22.) The
-  owner wants every kryptic-sh repo we own to run both cargo-deny and
-  cargo-audit in CI. This one runs only cargo-deny, in the `linux` job of
-  `.github/workflows/ci.yml`; `audit: "true"` on that job's `rust-checks` step
-  adds the other. It would fail today: `cargo audit` reads all of `Cargo.lock`,
-  which lists optional dependencies no build turns on (so cargo-deny passes),
-  and comparing it with the advisory database found RUSTSEC-2026-0594 (`cookie`
-  0.18.2, fixed in 0.18.3), RUSTSEC-2026-0477 (`openssl` 0.10.79, fixed in
-  0.10.80) and RUSTSEC-2026-0592 (`url` 2.5.8, fixed in 2.5.9). Update those
-  three in the lockfile first, then turn it on. `cargo audit` itself has not
-  been run.
 
 ## Dependencies
 
