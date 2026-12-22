@@ -44,9 +44,9 @@ jobs:
   # `toolchain` overrides the older release rust-toolchain.toml pins: these
   # checks and the release builds both use the latest stable.
   #
-  # The tests run without `--all-features`: hodl-wallet's `keyring` feature
-  # reaches the OS keyring, and no binary turns it on. Its code is linted by the
-  # second clippy run here, and the stubs that replace it by the first.
+  # The tests run without `--all-features`: the `keyring` feature reaches the OS
+  # keyring, and no default build turns it on. The second clippy run here lints
+  # the code behind it, and the first lints what a default build compiles.
   linux:
     name: Linux (fmt, clippy, tests, machete, deny)
     runs-on: ubuntu-latest

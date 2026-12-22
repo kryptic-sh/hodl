@@ -20,3 +20,7 @@ anyhow.workspace = true
 clap.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[features]
+default = []
+keyring = ["hodl-tui/keyring", "hodl-wallet/keyring"]

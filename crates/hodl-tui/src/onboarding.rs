@@ -11,9 +11,10 @@ use crate::keys;
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use hjkl_editor_tui::form::{FormPalette, draw_form};
+#[cfg(feature = "keyring")]
+use hjkl_form::CheckboxField;
 use hjkl_form::{
-    CheckboxField, Field, FieldMeta, Form, FormMode, SelectField, SubmitField, TextFieldEditor,
-    Validator,
+    Field, FieldMeta, Form, FormMode, SelectField, SubmitField, TextFieldEditor, Validator,
 };
 use ratatui::Terminal;
 use ratatui::backend::Backend;
@@ -24,10 +25,10 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use zeroize::Zeroize;
 
 use hodl_wallet::Wallet;
-use hodl_wallet::WalletMeta;
-use hodl_wallet::keyring as wallet_keyring;
 use hodl_wallet::mnemonic::{self, WordCount};
 use hodl_wallet::vault::KdfParams;
+#[cfg(feature = "keyring")]
+use hodl_wallet::{WalletMeta, keyring as wallet_keyring};
 
 use crate::help::{HelpAction, HelpOverlay};
 
@@ -51,7 +52,6 @@ pub enum OnboardingMode {
 const CREATE_PASSPHRASE: usize = 1;
 const CREATE_PASSWORD: usize = 2;
 const CREATE_CONFIRM: usize = 3;
-const CREATE_KEYRING: usize = 4;
 
 // ── Field indices for Restore form ─────────────────────────────────────────
 
@@ -59,7 +59,6 @@ const RESTORE_MNEMONIC: usize = 1;
 const RESTORE_PASSPHRASE: usize = 2;
 const RESTORE_PASSWORD: usize = 3;
 const RESTORE_CONFIRM: usize = 4;
-const RESTORE_KEYRING: usize = 5;
 
 // ── Validators ─────────────────────────────────────────────────────────────
 
@@ -89,7 +88,7 @@ fn make_create_form() -> Form {
         TextFieldEditor::with_meta(FieldMeta::new("vault password").required(true), 1);
     password_field.validator = Some(mk_validator(validate_password_nonempty));
 
-    Form::new()
+    let form = Form::new()
         .with_title("Create wallet")
         .with_field(Field::Select(SelectField::new(
             FieldMeta::new("word count"),
@@ -103,13 +102,14 @@ fn make_create_form() -> Form {
         .with_field(Field::SingleLineText(TextFieldEditor::with_meta(
             FieldMeta::new("confirm password").required(true),
             1,
-        )))
-        .with_field(Field::Checkbox(CheckboxField::new(FieldMeta::new(
-            "store password in OS keyring",
-        ))))
-        .with_field(Field::Submit(SubmitField::new(FieldMeta::new(
-            "Create wallet",
-        ))))
+        )));
+    #[cfg(feature = "keyring")]
+    let form = form.with_field(Field::Checkbox(CheckboxField::new(FieldMeta::new(
+        "store password in OS keyring",
+    ))));
+    form.with_field(Field::Submit(SubmitField::new(FieldMeta::new(
+        "Create wallet",
+    ))))
 }
 
 fn mk_validator<F>(f: F) -> Validator
@@ -136,7 +136,7 @@ fn make_restore_form() -> Form {
         TextFieldEditor::with_meta(FieldMeta::new("vault password").required(true), 1);
     password_field.validator = Some(mk_validator(validate_password_nonempty));
 
-    Form::new()
+    let form = Form::new()
         .with_title("Restore wallet")
         .with_field(Field::Select(SelectField::new(
             FieldMeta::new("word count"),
@@ -151,13 +151,14 @@ fn make_restore_form() -> Form {
         .with_field(Field::SingleLineText(TextFieldEditor::with_meta(
             FieldMeta::new("confirm password").required(true),
             1,
-        )))
-        .with_field(Field::Checkbox(CheckboxField::new(FieldMeta::new(
-            "store password in OS keyring",
-        ))))
-        .with_field(Field::Submit(SubmitField::new(
-            SubmitField::new(FieldMeta::new("Restore wallet")).meta,
-        )))
+        )));
+    #[cfg(feature = "keyring")]
+    let form = form.with_field(Field::Checkbox(CheckboxField::new(FieldMeta::new(
+        "store password in OS keyring",
+    ))));
+    form.with_field(Field::Submit(SubmitField::new(
+        SubmitField::new(FieldMeta::new("Restore wallet")).meta,
+    )))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -177,8 +178,6 @@ pub struct OnboardingState {
     message: Option<(String, bool)>, // (text, is_error)
     data_root: PathBuf,
     wallet_name: String,
-    /// Whether to store the vault password in the OS keyring after creation.
-    use_keyring: bool,
 }
 
 impl OnboardingState {
@@ -198,14 +197,13 @@ impl OnboardingState {
         };
         // Pre-tick the in-form checkbox when the user passed `--keyring` so
         // the CLI flag and the TUI toggle stay in sync; the user can still
-        // un-tick it before submitting.
+        // un-tick it before submitting. It is the forms' only checkbox, and
+        // builds without the `keyring` feature have none.
         if use_keyring {
-            let idx = match mode {
-                OnboardingMode::Create => CREATE_KEYRING,
-                OnboardingMode::Restore => RESTORE_KEYRING,
-            };
-            if let Some(Field::Checkbox(c)) = form.fields.get_mut(idx) {
-                c.value = true;
+            for field in &mut form.fields {
+                if let Field::Checkbox(c) = field {
+                    c.value = true;
+                }
             }
         }
         Self {
@@ -215,23 +213,18 @@ impl OnboardingState {
             message: None,
             data_root,
             wallet_name,
-            use_keyring,
         }
     }
 
     /// Read the keyring checkbox value at submit time. The form's checkbox is
     /// the source of truth — the CLI `--keyring` flag only seeds its initial
-    /// value. Falls back to `self.use_keyring` if the field is missing for any
-    /// reason (defensive — should never happen).
+    /// value.
+    #[cfg(feature = "keyring")]
     fn keyring_requested(&self) -> bool {
-        let idx = match self.mode {
-            OnboardingMode::Create => CREATE_KEYRING,
-            OnboardingMode::Restore => RESTORE_KEYRING,
-        };
-        match self.form.fields.get(idx) {
-            Some(Field::Checkbox(c)) => c.value,
-            _ => self.use_keyring,
-        }
+        self.form
+            .fields
+            .iter()
+            .any(|f| matches!(f, Field::Checkbox(c) if c.value))
     }
 
     /// Keybind reference for the contextual help overlay.
@@ -347,13 +340,16 @@ impl OnboardingState {
         );
 
         // Store keyring + meta BEFORE zeroizing pw.
-        if result.is_ok() && self.keyring_requested() {
-            if let Err(e) = wallet_keyring::store_password(&self.wallet_name, pw.as_bytes()) {
-                tracing::warn!("keyring store failed (non-fatal): {e}");
-            } else {
-                let meta = WalletMeta { keyring: true };
-                if let Err(e) = meta.save(&self.data_root, &self.wallet_name) {
-                    tracing::warn!("meta save failed (non-fatal): {e}");
+        #[cfg(feature = "keyring")]
+        {
+            if result.is_ok() && self.keyring_requested() {
+                if let Err(e) = wallet_keyring::store_password(&self.wallet_name, pw.as_bytes()) {
+                    tracing::warn!("keyring store failed (non-fatal): {e}");
+                } else {
+                    let meta = WalletMeta { keyring: true };
+                    if let Err(e) = meta.save(&self.data_root, &self.wallet_name) {
+                        tracing::warn!("meta save failed (non-fatal): {e}");
+                    }
                 }
             }
         }
@@ -404,13 +400,16 @@ impl OnboardingState {
         );
 
         // Store keyring + meta BEFORE zeroizing pw.
-        if result.is_ok() && self.keyring_requested() {
-            if let Err(e) = wallet_keyring::store_password(&self.wallet_name, pw.as_bytes()) {
-                tracing::warn!("keyring store failed (non-fatal): {e}");
-            } else {
-                let meta = WalletMeta { keyring: true };
-                if let Err(e) = meta.save(&self.data_root, &self.wallet_name) {
-                    tracing::warn!("meta save failed (non-fatal): {e}");
+        #[cfg(feature = "keyring")]
+        {
+            if result.is_ok() && self.keyring_requested() {
+                if let Err(e) = wallet_keyring::store_password(&self.wallet_name, pw.as_bytes()) {
+                    tracing::warn!("keyring store failed (non-fatal): {e}");
+                } else {
+                    let meta = WalletMeta { keyring: true };
+                    if let Err(e) = meta.save(&self.data_root, &self.wallet_name) {
+                        tracing::warn!("meta save failed (non-fatal): {e}");
+                    }
                 }
             }
         }
@@ -684,6 +683,8 @@ fn draw_confirm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "keyring"))]
+    use crossterm::event::KeyEvent;
 
     #[test]
     fn validate_mnemonic_rejects_short() {
@@ -750,5 +751,79 @@ mod tests {
                 .map(|(m, _)| m.contains("match"))
                 .unwrap_or(false)
         );
+    }
+
+    /// A build without the `keyring` feature offers no checkbox, even when the
+    /// caller asks for the keyring, and Tab goes from the last text field to
+    /// Submit.
+    #[cfg(not(feature = "keyring"))]
+    #[test]
+    fn forms_without_keyring_have_no_checkbox() {
+        for (mode, last_text) in [
+            (OnboardingMode::Create, CREATE_CONFIRM),
+            (OnboardingMode::Restore, RESTORE_CONFIRM),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let mut state = OnboardingState::new_with_keyring(
+                mode,
+                dir.path().to_path_buf(),
+                "test".into(),
+                true,
+            );
+            assert!(
+                !state
+                    .form
+                    .fields
+                    .iter()
+                    .any(|f| matches!(f, Field::Checkbox(_)))
+            );
+            state.form.set_focus(last_text);
+            keys::form_key(
+                &mut state.form,
+                KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+            );
+            assert!(matches!(state.form.focused_field(), Some(Field::Submit(_))));
+        }
+    }
+
+    #[cfg(not(feature = "keyring"))]
+    #[test]
+    fn forms_without_keyring_still_submit() {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let dir = tempfile::TempDir::new().unwrap();
+        let set = |state: &mut OnboardingState, idx: usize, text: &str| match state
+            .form
+            .fields
+            .get_mut(idx)
+        {
+            Some(Field::SingleLineText(f)) | Some(Field::MultiLineText(f)) => f.set_text(text),
+            _ => panic!("field {idx} is not a text field"),
+        };
+
+        let mut create = OnboardingState::new(
+            OnboardingMode::Create,
+            dir.path().to_path_buf(),
+            "created".into(),
+        );
+        set(&mut create, CREATE_PASSWORD, "hunter2");
+        set(&mut create, CREATE_CONFIRM, "hunter2");
+        assert!(create.try_create_submit().is_none());
+        assert!(matches!(create.phase, Phase::Confirm(_)));
+
+        // A caller can still ask for the keyring; nothing may record that it did.
+        let mut restore = OnboardingState::new_with_keyring(
+            OnboardingMode::Restore,
+            dir.path().to_path_buf(),
+            "restored".into(),
+            true,
+        );
+        set(&mut restore, RESTORE_MNEMONIC, phrase);
+        set(&mut restore, RESTORE_PASSWORD, "hunter2");
+        set(&mut restore, RESTORE_CONFIRM, "hunter2");
+        assert!(matches!(
+            restore.try_restore_submit(),
+            Some(OnboardingOutcome::Restored(_))
+        ));
+        assert!(!hodl_wallet::meta::meta_path(dir.path(), "restored").exists());
     }
 }

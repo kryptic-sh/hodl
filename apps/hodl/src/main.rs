@@ -1,5 +1,5 @@
 use std::fs::OpenOptions;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -10,6 +10,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use hodl_wallet::storage;
+#[cfg(feature = "keyring")]
 use hodl_wallet::{WalletMeta, keyring as wallet_keyring};
 
 /// ASCII-art banner. Single source of truth lives at
@@ -55,7 +56,9 @@ enum Cmd {
         /// subsequent launches skip the password prompt. Falls back to
         /// prompt if the keyring is unavailable. Note: the keyring entry
         /// is a bearer credential — do not use on shared machines.
-        #[arg(long)]
+        // Always `false`, and no flag, without the `keyring` feature.
+        #[cfg_attr(feature = "keyring", arg(long))]
+        #[cfg_attr(not(feature = "keyring"), arg(skip))]
         keyring: bool,
     },
 
@@ -67,7 +70,8 @@ enum Cmd {
         /// Store the vault password in the OS keyring after restore so
         /// subsequent launches skip the password prompt. Falls back to
         /// prompt if the keyring is unavailable.
-        #[arg(long)]
+        #[cfg_attr(feature = "keyring", arg(long))]
+        #[cfg_attr(not(feature = "keyring"), arg(skip))]
         keyring: bool,
     },
 
@@ -79,12 +83,14 @@ enum Cmd {
     },
 
     /// Manage the OS keyring entry for a wallet's vault password.
+    #[cfg(feature = "keyring")]
     Keyring {
         #[command(subcommand)]
         sub: KeyringSub,
     },
 }
 
+#[cfg(feature = "keyring")]
 #[derive(Subcommand, Debug)]
 enum KeyringSub {
     /// Remove the keyring entry for this wallet and disable keyring
@@ -123,6 +129,7 @@ fn main() -> Result<()> {
                 hodl_tui::run(data_root, name)
             }
         }
+        #[cfg(feature = "keyring")]
         Cmd::Keyring { sub } => match sub {
             KeyringSub::Remove { name, yes } => {
                 if !yes && !confirm_keyring_remove(&name)? {
@@ -156,7 +163,10 @@ fn main() -> Result<()> {
 /// an empty line aborts. Non-TTY stdin (piped input) treats EOF as abort,
 /// so unattended scripts must pass `--yes` rather than relying on input
 /// redirection silently doing the wrong thing.
+#[cfg(feature = "keyring")]
 fn confirm_keyring_remove(name: &str) -> Result<bool> {
+    use std::io::{self, BufRead, Write};
+
     print!("Remove OS keyring entry for wallet \"{name}\"? [y/N] ");
     io::stdout().flush().ok();
     let mut line = String::new();
@@ -227,6 +237,26 @@ fn init_logging(data_root: &Path) -> Result<()> {
 mod cli_tests {
     use super::*;
     use clap::CommandFactory;
+
+    /// Without the `keyring` feature nothing may accept a request for it.
+    #[cfg(not(feature = "keyring"))]
+    #[test]
+    fn keyring_flags_and_subcommand_are_refused() {
+        use clap::error::ErrorKind;
+
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|_| ()).map_err(|e| e.kind());
+        for cmd in ["init", "restore"] {
+            assert_eq!(parse(&["hodl", cmd]), Ok(()));
+            assert_eq!(
+                parse(&["hodl", cmd, "--keyring"]),
+                Err(ErrorKind::UnknownArgument)
+            );
+        }
+        assert_eq!(
+            parse(&["hodl", "keyring", "remove"]),
+            Err(ErrorKind::InvalidSubcommand)
+        );
+    }
 
     #[test]
     fn version_flag_returns_pkg_version() {

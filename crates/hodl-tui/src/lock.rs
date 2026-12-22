@@ -43,8 +43,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use zeroize::Zeroize;
 
-use hodl_wallet::keyring as wallet_keyring;
-use hodl_wallet::{UnlockedWallet, Wallet, WalletMeta, storage::list_wallets};
+use hodl_wallet::{UnlockedWallet, Wallet, storage::list_wallets};
+#[cfg(feature = "keyring")]
+use hodl_wallet::{WalletMeta, keyring as wallet_keyring};
 
 use crate::help::{HelpAction, HelpOverlay};
 
@@ -75,23 +76,27 @@ where
     // ── Keyring auto-unlock ───────────────────────────────────────────────
     // Attempt before entering the main loop so the user never sees the
     // password prompt if the keyring entry is present and valid.
+    #[cfg(feature = "keyring")]
     let meta = WalletMeta::load(data_root, &wallet.name).unwrap_or_default();
-    if meta.keyring
-        && let Ok(Some(pw_str)) = wallet_keyring::load_password(&wallet.name)
+    #[cfg(feature = "keyring")]
     {
-        let mut pw_bytes = pw_str.into_bytes();
-        let unlock_result = wallet.unlock(&pw_bytes);
-        pw_bytes.zeroize();
-        if let Ok(unlocked) = unlock_result {
-            return Ok(Outcome::Unlocked(unlocked));
+        if meta.keyring
+            && let Ok(Some(pw_str)) = wallet_keyring::load_password(&wallet.name)
+        {
+            let mut pw_bytes = pw_str.into_bytes();
+            let unlock_result = wallet.unlock(&pw_bytes);
+            pw_bytes.zeroize();
+            if let Ok(unlocked) = unlock_result {
+                return Ok(Outcome::Unlocked(unlocked));
+            }
+            // Stale entry (password changed out-of-band) — fall through to
+            // the manual prompt. Leave the stale entry alone; user can run
+            // `hodl keyring remove` to clear it.
+            tracing::warn!(
+                wallet = %wallet.name,
+                "keyring auto-unlock failed (stale entry?); falling back to password prompt"
+            );
         }
-        // Stale entry (password changed out-of-band) — fall through to
-        // the manual prompt. Leave the stale entry alone; user can run
-        // `hodl keyring remove` to clear it.
-        tracing::warn!(
-            wallet = %wallet.name,
-            "keyring auto-unlock failed (stale entry?); falling back to password prompt"
-        );
     }
 
     loop {
@@ -102,18 +107,17 @@ where
                     state.pending_unlock = None;
                     // Self-recovery: if keyring is enabled but the auto-unlock
                     // didn't fire (entry was missing/wiped), re-store now.
-                    if meta.keyring {
-                        if let Some(mut pw) = state.pending_unlock_pw.take() {
-                            if let Err(e) = wallet_keyring::store_password(&wallet.name, &pw) {
-                                tracing::warn!("keyring self-recovery store failed: {e}");
-                            }
-                            pw.zeroize();
+                    #[cfg(feature = "keyring")]
+                    {
+                        if meta.keyring
+                            && let Some(pw) = &state.pending_unlock_pw
+                            && let Err(e) = wallet_keyring::store_password(&wallet.name, pw)
+                        {
+                            tracing::warn!("keyring self-recovery store failed: {e}");
                         }
-                    } else {
-                        // Not using keyring — zeroize regardless.
-                        if let Some(mut pw) = state.pending_unlock_pw.take() {
-                            pw.zeroize();
-                        }
+                    }
+                    if let Some(mut pw) = state.pending_unlock_pw.take() {
+                        pw.zeroize();
                     }
                     return Ok(Outcome::Unlocked(unlocked));
                 }
@@ -226,7 +230,8 @@ pub(crate) struct LockState {
     /// All key input is ignored while this is `Some` because the KDF is
     /// uninterruptible — accepting more input would only queue a race.
     pending_unlock: Option<Receiver<Result<UnlockedWallet>>>,
-    /// Password bytes for the in-flight unlock attempt. Used by the keyring
+    /// Password bytes for the in-flight unlock attempt, kept only in builds
+    /// with the `keyring` feature (always `None` otherwise). Used by the keyring
     /// self-recovery path: if `meta.keyring` is true but the auto-unlock
     /// didn't fire (entry was wiped), we re-store after manual success.
     /// Zeroized on every exit path (success, error, drop).
@@ -277,10 +282,11 @@ impl LockState {
         let pw_bytes: Vec<u8> = pw_text.into_bytes();
         self.wipe_field();
 
-        // Keep a copy for keyring self-recovery: if meta.keyring is true but
-        // the auto-unlock didn't fire (entry wiped), re-store after success.
+        // With the `keyring` feature, keep a copy for self-recovery: if
+        // meta.keyring is true but the auto-unlock didn't fire (entry wiped),
+        // re-store after success.
         // Zeroized in the poll arm (success) and on drop (error / quit).
-        self.pending_unlock_pw = Some(pw_bytes.clone());
+        self.pending_unlock_pw = cfg!(feature = "keyring").then(|| pw_bytes.clone());
 
         // Clone the Wallet handle — it only holds a name + PathBuf, no secrets.
         let wallet_clone = wallet.clone();

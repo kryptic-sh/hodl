@@ -7,6 +7,7 @@
 pub mod cache;
 pub mod derive;
 pub mod error;
+#[cfg(feature = "keyring")]
 pub mod keyring;
 pub mod meta;
 pub mod mnemonic;

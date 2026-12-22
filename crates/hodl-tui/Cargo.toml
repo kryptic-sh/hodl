@@ -35,3 +35,7 @@ toml.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[features]
+default = []
+keyring = ["hodl-wallet/keyring"]

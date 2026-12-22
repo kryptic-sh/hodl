@@ -20,26 +20,35 @@ whose inputs changed, judged from the PR's changed files. Not started.
   and any release job's `needs` must tolerate it; one summary job to require is
   the usual answer.
 
-## The OS keyring option stores nothing in released builds
+## Ship OS keyring support
 
-`hodl init --keyring`, `hodl restore --keyring` and the onboarding checkbox
-"store password in OS keyring" do nothing and report no error. hodl-wallet's
-`keyring` feature is optional, no crate turns it on, and `hodl` has no feature
-to pass it on. With it off, `store_password` in
-`crates/hodl-wallet/src/keyring.rs` returns `Ok(())` and `load_password` returns
-`Ok(None)`, so the lock screen always asks for the password. Nothing is leaked
-or lost. Confirmed by reading (2026-12-22), not by running it.
+The owner decided on 2026-12-22 not to ship it yet and to hide the option. It is
+behind the `keyring` feature of `hodl`, `hodl-tui` and `hodl-wallet`, which no
+default or release build turns on: without it there are no `--keyring` flags, no
+`hodl keyring` subcommand and no onboarding checkbox. To ship it:
 
-**The owner's call:**
+- Enable the feature by default in `apps/hodl/Cargo.toml`.
+- Check that the `vendored` libdbus of the `keyring` dependency builds in the
+  musl and cross (`cargo zigbuild`) release builds of the `build` job.
+- Test storing, auto-unlock and `hodl keyring remove` on each OS. Nothing has
+  exercised them: CI tests run without the feature, and only the Linux job lints
+  the code behind it.
+- Decide what happens when no keyring service runs. `load_password` in
+  `crates/hodl-wallet/src/keyring.rs` turns that into `Ok(None)`, and a failed
+  `store_password` is only logged, so the user is not told.
+- Decide what to do about old meta files. Earlier releases wrote
+  `keyring = true` when the checkbox was ticked, though nothing was stored, so a
+  build with the feature would store the password at the next manual unlock (the
+  self-recovery path in `event_loop`, `crates/hodl-tui/src/lock.rs`).
+- Document the option in the README and announce it in the changelog, and drop
+  the "without the `keyring` feature" notes and tests.
 
-- **Ship it:** give `hodl` a `keyring` feature, on by default, that enables
-  hodl-wallet's. The `keyring` dependency already asks for `vendored`, which
-  compiles libdbus in, so Linux needs no system package; the musl and cross
-  builds would have to be checked. The changelog already announces the option.
-- **Hide it:** drop the flags and the checkbox when the feature is off.
+## Shift-Tab does nothing in the forms
 
-Either way, the versions of these functions used with the feature off should
-return an error instead of success, so this can't go unnoticed again.
+`to_input` in `crates/hodl-tui/src/keys.rs` does not map `KeyCode::BackTab`,
+which crossterm sends for Shift-Tab, so it reaches `hjkl_form` as `Key::Null`.
+The form moves focus back on `Key::Tab` with `shift` set. Found by reading
+(2026-12-22), not by running it.
 
 ## CI
 

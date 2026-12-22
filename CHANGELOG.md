@@ -163,6 +163,14 @@ and this project adheres to
 
 ### Removed
 
+- **The OS keyring option.** `hodl init --keyring`, `hodl restore --keyring`,
+  the onboarding checkbox "store password in OS keyring" and
+  `hodl keyring remove` never stored, read or deleted anything in the OS
+  keyring: no build turned the `keyring` feature on, and the stand-ins used
+  without it reported success. The flags and the subcommand are now rejected as
+  unknown. A wallet whose meta file says `keyring = true` opens with the
+  password prompt, as it already did. A build with `--features keyring` still
+  has the option, untested on every OS.
 - Intel macOS (`x86_64-apple-darwin`) release archives and Homebrew support.
   From the next release hodl ships macOS builds for Apple Silicon only: the
   release has no `hodl-<tag>-x86_64-apple-darwin.tar.gz` and the Homebrew

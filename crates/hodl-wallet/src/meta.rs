@@ -16,6 +16,8 @@ use crate::storage;
 pub struct WalletMeta {
     /// When `true`, the vault password is stored in the OS keyring and
     /// the lock screen will attempt a keyring auto-unlock before prompting.
+    /// Builds without the `keyring` feature never open the meta file, so they
+    /// prompt for the password whatever it says.
     #[serde(default)]
     pub keyring: bool,
 }
@@ -83,6 +85,18 @@ mod tests {
 
         let loaded = WalletMeta::load(dir.path(), "mywallet").unwrap();
         assert!(!loaded.keyring);
+    }
+
+    /// `keyring = true` on disk, as the keyring option writes it, parses into
+    /// the flag.
+    #[test]
+    fn keyring_true_file_parses() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir_all(storage::wallets_dir(dir.path())).unwrap();
+        std::fs::write(meta_path(dir.path(), "old"), "keyring = true\n").unwrap();
+
+        let meta = WalletMeta::load(dir.path(), "old").unwrap();
+        assert!(meta.keyring);
     }
 
     #[test]
