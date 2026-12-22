@@ -75,6 +75,31 @@ default or release build turns on: without it there are no `--keyring` flags, no
 - Document the option in the README and announce it in the changelog, and drop
   the "without the `keyring` feature" notes and tests.
 
+## Sending on the UTXO chains (found at the 0.8.0 cut, 2026-12-23)
+
+Read from the code, not run; 0.7.1 has all of them. The 0.8.0 changelog lists
+them under Known limitations, so a fix also removes its entry there while 0.8.0
+is unreleased.
+
+- **hodl cannot spend its own change.** `sign_multi_source`
+  (`crates/hodl-chain-bitcoin/src/chain.rs`) sends change to `…/1/0`, and
+  `build_tx_multi_source_inner` collects coins only from the receive branch:
+  `gap_scan` ignores its `_change` argument, since `Chain::derive` has no change
+  level. The balance scan walks both branches, so the change is shown but can't
+  be sent. Fix: collect coins from both branches, with each `InputHint`'s
+  `change` set. Prove it with a test that spends a coin on the change branch.
+- **Dogecoin and Bitcoin Cash fees are too low.** `estimate_vsize`
+  (`crates/hodl-chain-bitcoin/src/psbt.rs`) uses segwit sizes for every
+  `Purpose`; BIP-44 inputs and outputs are larger. It needs sizes per purpose,
+  tested against a signed transaction's length.
+- **P2SH recipients pass the form and fail at signing** on Dogecoin and Bitcoin
+  Cash (`bitcoincash:p…`): `validate_base58_for_chain` in
+  `crates/hodl-tui/src/send.rs` accepts what `decode_address_to_script` refuses.
+  Support them in the latter, or refuse them in the form.
+- **The Custom fee tier is ignored except on Bitcoin and its testnet.** The form
+  offers it on every chain, `start_build` drops the typed rate, and the send
+  pays the Normal estimate without a word.
+
 ## Shift-Tab does nothing in the forms
 
 `to_input` in `crates/hodl-tui/src/keys.rs` does not map `KeyCode::BackTab`,
@@ -187,7 +212,10 @@ before wiring either up.
   and panics on the first Electrum TLS connect (traced in source, not run).
   `Cargo.lock` stays on `ureq` 3.5.2 for now. Moving needs either `ureq` with
   `default-features = false` and `rustls-no-provider` plus an explicitly
-  installed provider, or moving hodl to `aws-lc-rs` on purpose.
+  installed provider, or moving hodl to `aws-lc-rs` on purpose. `rustls` stays
+  on 0.23.47 for the same reason: 0.23.48 deprecates the ring provider and
+  `ClientConfig::builder()`. `openssl` stays on 0.10.80, and
+  `dbus-secret-service` with it: the next one pulls a newer vendored OpenSSL.
 - **Two RustCrypto generations are in the tree.** `k256` 0.14 and `bip32` 0.6
   (moved on 2026-10-27 to clear RUSTSEC-2026-0387 in `crypto-bigint` 0.5) are on
   `digest` 0.11 / `rand_core` 0.10, while other dependencies are still on
