@@ -53,7 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - id: checks
-        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+        uses: kryptic-sh/actions/rust-checks@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           toolchain: stable
           nextest-args: --no-fail-fast
@@ -62,6 +62,24 @@ jobs:
           fmt: "true"
           machete: "true"
           deny: "true"
+      # The packaging jobs run the released binary for these files. The
+      # PowerShell and elvish scripts are not packaged, but the binary offers
+      # them.
+      - &smoke-docs
+        name: Smoke --completions, --man and --man-dir
+        if: ${{ !cancelled() && steps.checks.outputs.setup-ok == 'true' }}
+        shell: bash
+        run: |
+          for shell in bash zsh fish powershell elvish; do
+            out=$(cargo run --locked -q -p hodl -- --completions "$shell")
+            test -n "$out"
+          done
+          out=$(cargo run --locked -q -p hodl -- --man)
+          grep -q '^\.TH hodl 1 ' <<<"$out"
+          man_dir=$(mktemp -d)
+          cargo run --locked -q -p hodl -- --man-dir "$man_dir"
+          test -s "$man_dir/hodl.1"
+          test -s "$man_dir/hodl-init.1"
 
   # `windows` and `macos` run the `linux` job's checks that depend on the OS.
   windows:
@@ -70,11 +88,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - id: checks
-        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+        uses: kryptic-sh/actions/rust-checks@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           toolchain: stable
           nextest-args: --no-fail-fast
           cache-on-failure: "false"
+      - *smoke-docs
 
   macos:
     name: macOS (clippy, tests)
@@ -82,11 +101,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - id: checks
-        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+        uses: kryptic-sh/actions/rust-checks@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           toolchain: stable
           nextest-args: --no-fail-fast
           cache-on-failure: "false"
+      - *smoke-docs
 
   # A bad tag must fail before anything is public, and the tag-only
   # `github-release` job makes the release public from `build`'s archives. On a
@@ -120,7 +140,7 @@ jobs:
             exit 1
           fi
       - if: startsWith(github.ref, 'refs/tags/v')
-        uses: kryptic-sh/actions/github-release@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+        uses: kryptic-sh/actions/github-release@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           dry-run: "true"
 
@@ -296,7 +316,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/aur-bin@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+      - uses: kryptic-sh/actions/aur-bin@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           ssh-key: ${{ secrets.AUR_SSH_KEY }}
           files: pkg/aur/.gitignore
@@ -320,7 +340,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/alpine-apk@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+      - uses: kryptic-sh/actions/alpine-apk@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
 
   # Homebrew tap auto-publish for `hodl`, by the shared brew-tap action: it
   # renders the formula from the release's macOS checksums, checks it with
@@ -348,7 +368,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/brew-tap@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+      - uses: kryptic-sh/actions/brew-tap@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           ssh-key: ${{ secrets.BREW_SSH_KEY }}
 
@@ -381,7 +401,7 @@ jobs:
           pattern: hodl-*
           merge-multiple: true
           path: dist
-      - uses: kryptic-sh/actions/github-release@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+      - uses: kryptic-sh/actions/github-release@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           files: dist/*
 
@@ -413,12 +433,14 @@ jobs:
             jq -er '.packages[] | select(.name == "hodl") | .version')
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: kryptic-sh/actions/github-release@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+      - uses: kryptic-sh/actions/github-release@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           tag: ${{ steps.version.outputs.tag }}
           dry-run: "true"
-      # A stand-in for the release's musl tarball: alpine-apk only installs
-      # the files, so a shell script serves as the binary.
+      # A stand-in for the release's musl tarball: alpine-apk installs the
+      # files and runs the binary for the completions and the man pages, so a
+      # shell script serves as the binary. It answers each with a line on
+      # stdout, or with a page in the `--man-dir` directory.
       # A prerelease version has no .apk: the real job skips those tags.
       - name: Build a stand-in tarball
         if: ${{ !contains(steps.version.outputs.version, '-') }}
@@ -427,12 +449,12 @@ jobs:
         shell: bash
         run: |
           mkdir stub
-          printf '#!/bin/sh\nexit 0\n' > stub/hodl
+          printf '#!/bin/sh\nif [ "$1" = --man-dir ]; then echo stub > "$2/hodl.1"; else echo stub; fi\n' > stub/hodl
           chmod 755 stub/hodl
           cp README.md LICENSE stub/
           tar -czf "hodl-$TAG-x86_64-unknown-linux-musl.tar.gz" -C stub .
       - if: ${{ !contains(steps.version.outputs.version, '-') }}
-        uses: kryptic-sh/actions/alpine-apk@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+        uses: kryptic-sh/actions/alpine-apk@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           dry-run: "true"
           tarball: hodl-${{ steps.version.outputs.tag }}-x86_64-unknown-linux-musl.tar.gz
@@ -467,13 +489,13 @@ jobs:
               ;;
           esac
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/aur-bin@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+        uses: kryptic-sh/actions/aur-bin@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           dry-run: "true"
           tag: ${{ steps.version.outputs.tag }}
           files: pkg/aur/.gitignore
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/brew-tap@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+        uses: kryptic-sh/actions/brew-tap@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           dry-run: "true"
           tag: ${{ steps.version.outputs.tag }}
@@ -490,7 +512,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: kryptic-sh/actions/ci-verdict@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+      - uses: kryptic-sh/actions/ci-verdict@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: preflight build rehearse-release

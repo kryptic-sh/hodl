@@ -1,10 +1,12 @@
 use std::fs::OpenOptions;
-use std::io::IsTerminal;
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -41,8 +43,69 @@ struct Cli {
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
 
+    /// Print the completion script for SHELL and exit.
+    #[arg(long, value_enum, value_name = "SHELL", exclusive = true)]
+    completions: Option<Shell>,
+
+    /// Print the roff man page and exit.
+    #[arg(long, exclusive = true)]
+    man: bool,
+
+    /// Write the man pages of hodl and its subcommands into DIR and exit.
+    #[arg(long, value_name = "DIR", exclusive = true)]
+    man_dir: Option<PathBuf>,
+
     #[command(subcommand)]
     cmd: Option<Cmd>,
+}
+
+impl Cli {
+    /// Refuse a documentation flag beside a subcommand, which `exclusive` does
+    /// not see.
+    fn validate(self) -> Result<Self, clap::Error> {
+        if self.cmd.is_some() {
+            for (given, flag) in [
+                (self.completions.is_some(), "--completions <SHELL>"),
+                (self.man, "--man"),
+                (self.man_dir.is_some(), "--man-dir <DIR>"),
+            ] {
+                if given {
+                    return Err(Self::command().error(
+                        ErrorKind::ArgumentConflict,
+                        format!("the argument '{flag}' cannot be used with a subcommand"),
+                    ));
+                }
+            }
+        }
+        Ok(self)
+    }
+}
+
+/// Write the completion script for `shell` to `out`.
+fn write_completions(shell: Shell, out: &mut impl Write) -> io::Result<()> {
+    // `generate` panics on a failed write, such as a closed pipe, so it
+    // writes into a buffer.
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), "hodl", &mut script);
+    out.write_all(&script)
+}
+
+/// The command the man pages are rendered from: without the ASCII-art banner,
+/// which comes out garbled in roff.
+fn man_command() -> clap::Command {
+    Cli::command().long_about(None)
+}
+
+/// Write the roff man page `hodl.1`, as [`write_man_dir`] writes it, to `out`.
+fn write_man(out: &mut impl Write) -> io::Result<()> {
+    // No `help` subcommand, as in `generate_to`: it has no page to point at.
+    clap_mangen::Man::new(man_command().disable_help_subcommand(true)).render(out)
+}
+
+/// Write the man page of `hodl` and of each of its subcommands into `dir`,
+/// which must exist.
+fn write_man_dir(dir: &Path) -> io::Result<()> {
+    clap_mangen::generate_to(man_command(), dir)
 }
 
 #[derive(Subcommand, Debug)]
@@ -107,7 +170,22 @@ enum KeyringSub {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = Cli::parse().validate().unwrap_or_else(|e| e.exit());
+
+    // Answered before the data directory is looked up or created: packagers run
+    // these while building.
+    if let Some(shell) = cli.completions {
+        return write_completions(shell, &mut io::stdout().lock())
+            .context("write the completion script");
+    }
+    if cli.man {
+        return write_man(&mut io::stdout().lock()).context("write the man page");
+    }
+    if let Some(dir) = &cli.man_dir {
+        return write_man_dir(dir)
+            .with_context(|| format!("write the man pages to {}", dir.display()));
+    }
+
     let data_root = match cli.data_dir.clone() {
         Some(p) => p,
         None => storage::default_data_dir()?,
@@ -165,7 +243,7 @@ fn main() -> Result<()> {
 /// redirection silently doing the wrong thing.
 #[cfg(feature = "keyring")]
 fn confirm_keyring_remove(name: &str) -> Result<bool> {
-    use std::io::{self, BufRead, Write};
+    use std::io::BufRead;
 
     print!("Remove OS keyring entry for wallet \"{name}\"? [y/N] ");
     io::stdout().flush().ok();
@@ -235,15 +313,136 @@ fn init_logging(data_root: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod cli_tests {
+    use std::collections::BTreeSet;
+
     use super::*;
-    use clap::CommandFactory;
+    use clap::ValueEnum;
+
+    /// The pages `--man-dir` owes: one for `cmd` and one for each visible
+    /// subcommand under it, each named after the path to its command.
+    fn man_page_names(cmd: &clap::Command, name: &str, names: &mut BTreeSet<String>) {
+        assert!(
+            names.insert(format!("{name}.1")),
+            "two commands share {name}.1"
+        );
+        for sub in cmd.get_subcommands().filter(|sub| !sub.is_hide_set()) {
+            man_page_names(sub, &format!("{name}-{}", sub.get_name()), names);
+        }
+    }
+
+    /// The pages `--man-dir` writes, as name and content.
+    fn written_man_pages() -> Vec<(String, String)> {
+        let dir = tempfile::tempdir().unwrap();
+        write_man_dir(dir.path()).unwrap();
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                (name, std::fs::read_to_string(entry.path()).unwrap())
+            })
+            .collect()
+    }
+
+    fn completion_script(shell: Shell) -> String {
+        let mut script = Vec::new();
+        write_completions(shell, &mut script).unwrap();
+        String::from_utf8(script).unwrap()
+    }
+
+    #[test]
+    fn completions_are_generated_for_every_shell() {
+        for shell in Shell::value_variants() {
+            let script = completion_script(*shell);
+            assert!(script.contains("restore"), "{shell}: {script:?}");
+            assert!(script.contains("man-dir"), "{shell}: {script:?}");
+        }
+    }
+
+    #[test]
+    fn man_dir_writes_a_page_for_every_command_and_nothing_else() {
+        let mut expected = BTreeSet::new();
+        man_page_names(&Cli::command(), "hodl", &mut expected);
+        assert!(expected.contains("hodl-init.1"), "got {expected:?}");
+
+        let pages = written_man_pages();
+        let written: BTreeSet<String> = pages.iter().map(|(name, _)| name.clone()).collect();
+        assert_eq!(written, expected);
+
+        for (name, page) in &pages {
+            let title = name.strip_suffix(".1").unwrap();
+            assert!(
+                page.contains(&format!(".TH {title} 1 ")),
+                "{name}: {page:?}"
+            );
+            assert!(
+                !page.contains('\u{2588}'),
+                "{name} holds the banner: {page}"
+            );
+        }
+    }
+
+    #[test]
+    fn man_prints_the_root_page_man_dir_writes() {
+        let mut page = Vec::new();
+        write_man(&mut page).unwrap();
+        let page = String::from_utf8(page).unwrap();
+        let written = written_man_pages()
+            .into_iter()
+            .find(|(name, _)| name == "hodl.1")
+            .map(|(_, page)| page);
+        assert_eq!(Some(page), written);
+    }
+
+    #[test]
+    fn man_dir_fails_when_the_directory_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(write_man_dir(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn documentation_flags_refuse_other_arguments_and_subcommands() {
+        let kind = |args: &[&str]| {
+            Cli::try_parse_from(args)
+                .and_then(Cli::validate)
+                .map(|_| ())
+                .map_err(|e| e.kind())
+        };
+        for args in [
+            &["hodl", "--completions", "bash", "--man"][..],
+            &["hodl", "--man-dir", "d", "--man"],
+            &["hodl", "--man-dir", "d", "--completions", "bash"],
+            &["hodl", "--completions", "bash", "--data-dir", "d"],
+            &["hodl", "--man", "--data-dir", "d"],
+            &["hodl", "--man-dir", "d", "--data-dir", "d"],
+            &["hodl", "--completions", "bash", "unlock"],
+            &["hodl", "--man", "init"],
+            &["hodl", "--man-dir", "d", "restore"],
+        ] {
+            assert_eq!(kind(args), Err(ErrorKind::ArgumentConflict), "{args:?}");
+        }
+        assert_eq!(kind(&["hodl", "--data-dir", "d", "init"]), Ok(()));
+    }
+
+    /// Without the `keyring` feature the packages may not document it.
+    #[cfg(not(feature = "keyring"))]
+    #[test]
+    fn completions_and_man_pages_leave_keyring_out() {
+        for shell in Shell::value_variants() {
+            let script = completion_script(*shell).to_lowercase();
+            assert!(!script.contains("keyring"), "{shell}: {script}");
+        }
+        let pages = written_man_pages();
+        assert!(!pages.is_empty());
+        for (name, page) in pages {
+            assert!(!page.to_lowercase().contains("keyring"), "{name}: {page}");
+        }
+    }
 
     /// Without the `keyring` feature nothing may accept a request for it.
     #[cfg(not(feature = "keyring"))]
     #[test]
     fn keyring_flags_and_subcommand_are_refused() {
-        use clap::error::ErrorKind;
-
         let parse = |args: &[&str]| Cli::try_parse_from(args).map(|_| ()).map_err(|e| e.kind());
         for cmd in ["init", "restore"] {
             assert_eq!(parse(&["hodl", cmd]), Ok(()));

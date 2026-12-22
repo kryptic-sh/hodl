@@ -40,6 +40,8 @@ hjkl-splash = "0.46.0"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 qrcode = "0.14"
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4.6.12"
+clap_mangen = "0.3.4"
 ratatui = "0.30"
 crossterm = "0.29"
 ureq = { version = "3.5.2", features = ["json", "socks-proxy"] }

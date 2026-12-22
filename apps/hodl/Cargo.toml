@@ -9,6 +9,12 @@ repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
 
+# Package channel values Cargo has no field for, read by the kryptic-sh/actions
+# packaging actions (alpine-apk, aur-bin, brew-tap).
+[package.metadata.kryptic]
+completions = true # `hodl --completions bash|zsh|fish`
+man = "dir" # `hodl --man-dir <DIR>`, a page per command
+
 [[bin]]
 name = "hodl"
 path = "src/main.rs"
@@ -18,9 +24,14 @@ hodl-tui.workspace = true
 hodl-wallet.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
+clap_mangen.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [features]
 default = []
 keyring = ["hodl-tui/keyring", "hodl-wallet/keyring"]
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -18,6 +18,10 @@ and this project adheres to
   Pinned by navio-core's own golden vectors — the ten mainnet addresses in
   `blsct/wallet/keyman_tests.cpp` are reproduced byte for byte — plus the
   published EIP-2333 test vectors.
+- `hodl --completions <SHELL>` prints a completion script (bash, zsh, fish,
+  powershell or elvish), `hodl --man` the man page, and `hodl --man-dir <DIR>`
+  writes `hodl.1` and a page for each subcommand (`hodl-init.1` and the rest)
+  into an existing directory. None of them touches the data directory.
 
 ### Fixed
 
@@ -48,10 +52,10 @@ and this project adheres to
   an edit.
 - The Alpine `.apk` release package is built by the shared `alpine-apk` action
   in a pinned Alpine image instead of an unpinned `alpine:latest`, whose abuild
-  3.18 moved its signing keys and would have failed the next `.apk`. It installs
-  the same files (`/usr/bin/hodl`, the licence and the README). A prerelease tag
-  (`v1.2.3-rc1`) does not build an `.apk`, as an Alpine package version cannot
-  hold a hyphen.
+  3.18 moved its signing keys and would have failed the next `.apk`. Beside
+  `/usr/bin/hodl`, the licence and the README, it now installs the man pages and
+  completions listed under Changed. A prerelease tag (`v1.2.3-rc1`) does not
+  build an `.apk`, as an Alpine package version cannot hold a hyphen.
 - A `workflow_dispatch` run from a branch builds the release matrix and goes
   green without uploading anything. It used to fail at the upload step, which
   needs a tag; the upload steps now run only on a `v*` ref.
@@ -72,8 +76,10 @@ and this project adheres to
 
 ### Changed
 
+- The AUR, Alpine and Homebrew packages install the man pages and the bash, zsh
+  and fish completions.
 - The AUR (`hodl-bin`) and Homebrew publishes run on the shared `aur-bin` and
-  `brew-tap` actions of `kryptic-sh/actions` (`v0.8.1`), which generate the
+  `brew-tap` actions of `kryptic-sh/actions` (`v0.9.0`), which generate the
   PKGBUILD, `.SRCINFO` and formula from the release's `.sha256` assets and check
   them (the AUR in an Arch container, the formula with `brew style`) before the
   push. `pkg/aur/PKGBUILD-bin.in` and `pkg/homebrew/hodl.rb.in` are gone. A

@@ -54,23 +54,24 @@ The form moves focus back on `Key::Tab` with `shift` set. Found by reading
 
 - **Unverified until the next tag: the release jobs run on the shared actions.**
   The Alpine job (`alpine`), the release notes (`github-release`), `aur-bin` and
-  `brew-tap` call `kryptic-sh/actions`, pinned by commit to `v0.8.1`. `alpine`,
+  `brew-tap` call `kryptic-sh/actions`, pinned by commit to `v0.9.0`. `alpine`,
   `aur-bin` and `brew-tap` take the package's description, license, homepage and
   binaries from the `hodl` crate's `Cargo.toml` (`cargo metadata`), and `alpine`
-  and `aur-bin` its maintainer (the first of `authors`) too; `github-release`
-  reads none of them. The `build` matrix runs as a dry run on every non-PR push,
-  and on a tag its archives go to `github-release` as artifacts, which creates
-  the release from them (the handoff is new and only a tag run exercises it).
-  `rehearse-release` dry-runs the notes and the Alpine package on every push to
-  `main`, and the AUR and Homebrew channels whenever the current version's
-  release exists (the bump commit's own run, before its tag, skips them). The
-  `preflight` job, the `needs` and `if` gating, the `release` environment, the
-  SSH keys and the first real push through `aur-bin` and `brew-tap` have only
-  been checked by dry runs and static checks. Only a tag run proves them, and
-  tags cannot be moved. The next release is the proof, checked by hand (the
-  `.apk` is on the release, the notes are the changelog section, the AUR and tap
-  pushes ran in the `release` environment) until a `release-verify` action
-  exists.
+  and `aur-bin` its maintainer (the first of `authors`) too. Those three also
+  run the binary for the completions and man pages they install;
+  `github-release` reads none of them. The `build` matrix runs as a dry run on
+  every non-PR push, and on a tag its archives go to `github-release` as
+  artifacts, which creates the release from them (the handoff is new and only a
+  tag run exercises it). `rehearse-release` dry-runs the notes and the Alpine
+  package on every push to `main`, and the AUR and Homebrew channels whenever
+  the current version's release exists (the bump commit's own run, before its
+  tag, skips them). The `preflight` job, the `needs` and `if` gating, the
+  `release` environment, the SSH keys and the first real push through `aur-bin`
+  and `brew-tap` have only been checked by dry runs and static checks. Only a
+  tag run proves them, and tags cannot be moved. The next release is the proof,
+  checked by hand (the `.apk` is on the release, the notes are the changelog
+  section, the AUR and tap pushes ran in the `release` environment) until a
+  `release-verify` action exists.
 - **Turn on cargo-audit in CI.** (Asked 2026-11-28, checked 2026-12-22.) The
   owner wants every kryptic-sh repo we own to run both cargo-deny and
   cargo-audit in CI. This one runs only cargo-deny, in the `linux` job of
