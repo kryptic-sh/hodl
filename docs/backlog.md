@@ -20,6 +20,27 @@ whose inputs changed, judged from the PR's changed files. Not started.
   and any release job's `needs` must tolerate it; one summary job to require is
   the usual answer.
 
+## The OS keyring option stores nothing in released builds
+
+`hodl init --keyring`, `hodl restore --keyring` and the onboarding checkbox
+"store password in OS keyring" do nothing and report no error. hodl-wallet's
+`keyring` feature is optional, no crate turns it on, and `hodl` has no feature
+to pass it on. With it off, `store_password` in
+`crates/hodl-wallet/src/keyring.rs` returns `Ok(())` and `load_password` returns
+`Ok(None)`, so the lock screen always asks for the password. Nothing is leaked
+or lost. Confirmed by reading (2026-12-22), not by running it.
+
+**The owner's call:**
+
+- **Ship it:** give `hodl` a `keyring` feature, on by default, that enables
+  hodl-wallet's. The `keyring` dependency already asks for `vendored`, which
+  compiles libdbus in, so Linux needs no system package; the musl and cross
+  builds would have to be checked. The changelog already announces the option.
+- **Hide it:** drop the flags and the checkbox when the feature is off.
+
+Either way, the versions of these functions used with the feature off should
+return an error instead of success, so this can't go unnoticed again.
+
 ## CI
 
 - **Unverified until the next tag: the release jobs run on the shared actions.**
