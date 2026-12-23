@@ -8,28 +8,37 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-24
+
 ### Added
 
 - A send is shown for confirmation before it is signed: the recipient in full,
-  the amount, the fee and its rate, the total, what is left and the change.
-  Nothing is sent until you press `y`; `Esc` goes back to the form. The `y`
-  counts once no key has been pressed for a moment, so a key held down does not
-  send. A `y` given more than a minute after the send was built builds it again
-  and shows the new one. The form's button is now "Review & send".
+  the amount, the fee and its rate, the total, what is left and, where there is
+  one, the change. Only `y` signs it; `Esc` or `n` goes back to the form. The
+  `y` counts once no key has been pressed for a moment, so a key held down does
+  not send, and a window too small to show all of it cannot confirm. A `y` given
+  more than a minute after the send was built builds it again and shows the new
+  one. The form's button is now "Review & send".
 
 ### Changed
 
 - A send built once the scan on Accounts has finished no longer walks every
-  address again, which for a large wallet over Tor could outlast the idle lock.
-  It asks about the addresses that held something and the ones hodl hands out,
-  and looks past the last one used. Coins paid since to another address that was
-  empty then are picked up after a rescan (`R`).
+  address again, which is slow for a large wallet over Tor. It asks about the
+  addresses that hold something and the ones hodl hands out, and looks past the
+  last one used. Coins paid since to another address that was empty then are
+  picked up after a rescan (`R`).
+- The Receive screen asks no server: it comes up at once and works when none can
+  be reached, and on Monero it no longer needs an `lws` endpoint.
 
 ### Fixed
 
-- hodl spends its own change on Bitcoin, Litecoin, Dogecoin and Bitcoin Cash. It
-  collected coins from receive addresses only, so change showed in the balance
-  and could not be sent. Change already in your wallet can now be spent.
+- **Sends on Ethereum and BNB Smart Chain no longer fail before signing.** The
+  most a send may pay per gas is now twice the node's gas price plus the tip, so
+  that a rise in the price does not leave it waiting. Sends are from the first
+  account, and have not been tried on a live network yet.
+- **hodl spends its own change** on Bitcoin, Litecoin, Dogecoin and Bitcoin
+  Cash. It collected coins from receive addresses only, so change showed in the
+  balance and could not be sent. Change already in your wallet can now be spent.
 - Dogecoin and Bitcoin Cash fees are worked out from the size of the transaction
   they are paid for. They came out well under the rate asked, so a send could
   stay unconfirmed or be refused by the network.
@@ -45,60 +54,17 @@ and this project adheres to
   another tier is chosen is refused.
 - The replace-by-fee box is offered on Bitcoin only. On the other chains a tick
   was of no use, and nothing said so.
-- Sends on Ethereum and BNB Smart Chain no longer fail before signing, and a
-  signature that the network would have rejected now and then is encoded as it
-  should be. The most a send may pay per gas is twice the node's gas price plus
-  the tip, so that a rise in the price does not leave it waiting. Sends are from
-  the first account, and have not been tried on a live network yet.
-- A contact whose address holds non-ASCII characters no longer crashes the Send
-  screen's address book.
 - A typed amount is read exactly. It went through floating point, so with 18
   decimals 1.1 came out a little more than 1.1, a whole balance could not be
   typed, and an amount below the smallest unit made a send of nothing. More
   decimals than the coin has are now refused, not rounded. The Send screen shows
   the balance in coins rather than in the smallest unit.
-- `electrum3.cipig.net` is no longer a default server for Litecoin or Dogecoin:
-  the name no longer resolves. A `config.toml` saved from Settings still lists
-  it; remove it there.
-
-### Security
-
-- A send is reported as made only when the server answers with the id of the
-  transaction hodl signed; hodl showed whatever it answered. Any other answer is
-  reported as "may have been sent", with the transaction's id to look for.
-- A "may have been sent" error leads back to Accounts only. Any key used to
-  close it and return to the filled form, one press from sending again. A send
-  that stopped before it was signed now says that it was not sent.
-- Text from a server that is printed to the terminal as hodl quits has its
-  control characters removed.
-- The idle lock applies on every screen of an open wallet. It worked on Accounts
-  only: Addresses, Receive, Send, Settings and the address book stayed open for
-  as long as hodl ran. A running scan or build no longer puts it off, and time
-  the computer sleeps counts. A send not yet confirmed is dropped; one you have
-  confirmed goes on, and Accounts says how it ended after you unlock. A scan
-  goes on too, with public keys and addresses alone, and is shown once you
-  unlock the same wallet.
-- Restore refuses an empty vault password, as Create does. Two empty fields made
-  a vault that Enter alone opens. If one of yours does, restore your recovery
-  words, with the BIP-39 passphrase if you set one, under a new name with a
-  password (`hodl restore <new-name>`), check that it shows the same addresses,
-  and then delete the old `wallets/<old-name>.vault` with every copy and backup
-  of it. If you no longer have the words, send the funds away before you delete
-  the vault. If somebody else may have had such a file, send the funds to a new
-  wallet.
-- On Linux and macOS, what hodl keeps in its data directory is yours alone:
-  vaults, wallet metadata, `hodl.log`, scan caches and the lock file of
-  `known_hosts.toml` are made with mode 0600, and the directories with 0700.
-  They took their mode from the umask, which usually let other users of the
-  computer read them, a vault included. What is there already is narrowed at
-  start, as are `known_hosts.toml`, `config.toml` (which may hold an RPC key)
-  and `address_book.toml` as 0.7.1 and earlier left them. Only files with hodl's
-  names are touched, `wallets/` and `cache/` keep their mode when they hold
-  anything else, as a directory you name with `--data-dir` always does, and a
-  symlink is left as it is, with a warning in `hodl.log`. Copies and backups
-  made before keep the old one: narrow or delete them. If another user may have
-  read a vault and its password is weak, send the funds to a new wallet: a new
-  password does not change a copy already made.
+- A "may have been sent" error leads back to Accounts only. Any key but `q` or
+  `Esc` closed it and returned to the filled form, one press from sending again.
+  A send that fails after you confirm it but before it is signed says that it
+  was not sent.
+- A contact whose address holds non-ASCII characters no longer crashes the Send
+  screen's address book.
 - A vault is on the disk before hodl reports it made, where a power cut could
   lose it, and one that another hodl made under the same name in the meantime is
   no longer overwritten. A temporary copy of a vault (`.tmp`) left in `wallets/`
@@ -106,57 +72,86 @@ and this project adheres to
   vault, byte for byte. Any other is kept and named on the lock screen and in
   `hodl.log`: it may be a vault you have nowhere else, so check that before you
   delete it.
+- Create and Restore leave out their blank lines on a window too short for them,
+  so that more of the form fits. On an 80×24 terminal the Restore button was not
+  drawn.
+- `electrum3.cipig.net` is no longer a default server for Litecoin or Dogecoin:
+  the name no longer resolves. A `config.toml` saved from Settings still lists
+  it; remove it there.
+
+### Security
+
+- **Check for a vault with an empty password.** Restore now refuses one, as
+  Create does; two empty fields made a vault that Enter alone opens. If one of
+  yours does, restore your recovery words, with the BIP-39 passphrase if you set
+  one, under a new name with a password (`hodl restore <new-name>`), check that
+  it shows the same addresses, and then delete the old
+  `wallets/<old-name>.vault` with every copy and backup of it. If you no longer
+  have the words, send the funds away before you delete the vault, and keep it
+  while it holds coins hodl cannot send. If somebody else may have had such a
+  file, send the funds to a new wallet.
+- **Narrow or delete copies and backups of a vault.** On Linux and macOS, what
+  hodl keeps in its data directory is now yours alone: vaults, wallet metadata,
+  `hodl.log`, scan caches and the lock file of `known_hosts.toml` are made with
+  mode 0600, and the directories with 0700. They took their mode from the umask,
+  which usually let other users of the computer read them, a vault included.
+  What is there already is narrowed at start, as are `known_hosts.toml`,
+  `config.toml` (which may hold an RPC key) and `address_book.toml` as 0.7.1 and
+  earlier left them. Only files with hodl's names are touched, `wallets/` and
+  `cache/` keep their mode when they hold anything else, as a directory you name
+  with `--data-dir` always does, and a symlink is left as it is, with a warning
+  in `hodl.log`. Copies and backups made before keep the old mode. If another
+  user may have read a vault and its password is weak, send the funds to a new
+  wallet: a new password does not change a copy already made.
+- **Check a BIP-39 passphrase set in Create.** Create now asks for it twice;
+  0.8.0 and earlier asked once, and a mistyped one made a wallet that your words
+  and the passphrase you meant do not restore. To check, restore your words with
+  the passphrase you meant under a new name (`hodl restore <new-name>`; `F2`
+  shows what you type) and compare the addresses. If they differ, the funds are
+  under what was typed then: keep the old vault, and send them to the new
+  wallet.
 - Create and Restore show a `*` for each character of the vault password, its
   confirmation, the BIP-39 passphrase and the recovery words being typed, which
   were shown as typed. `F2` shows the field you are in and hides it again;
   leaving the field and the idle time hide it too.
-- Create asks for the BIP-39 passphrase twice: mistyped once, it made a wallet
-  that your words and the passphrase you meant do not restore.
-- The lock screen forgets a half-typed password after the idle time. It said it
-  had locked and left the password in the field.
-- Create and Restore hide the mnemonic after the idle time, until a key is
-  pressed.
-- A server or proxy that answers slowly or not at all can no longer hold hodl
-  for as long as it likes, with a scan or a send waiting on it. A request to an
-  Ethereum or Monero server is given up on after 60 seconds, redirects and all.
-  With Electrum, connecting (the name lookup and SOCKS5 included), the TLS
-  handshake and each reply have 60 seconds as a whole, where only silence was
-  limited, and connecting not at all.
-- A scan ends with an error naming the server when that server reports more than
-  any wallet uses: a used Bitcoin-family address past the first 10,000 of its
-  branch, or an Ethereum or BNB account with a balance past the first 1,000. It
-  walked on for as long as the server said so. Balances too large to add up no
-  longer crash hodl or wrap round to a small number: they stop at the largest
-  one hodl holds, about 18.4 ETH or BNB, and are shown as "at least" that.
-- Text from a server is cut short, and its control, direction and zero-width
-  characters are shown escaped wherever hodl repeats it: in errors, on screen,
-  on quitting and in the log. Only some errors were cut, so a server could fill
-  a message or the log, and some kept characters that act on a terminal or
-  change what is read.
+- The idle lock applies on every screen of an open wallet. It worked on Accounts
+  only: Addresses, Receive, Send, Settings and the address book stayed open for
+  as long as hodl ran. A running scan no longer puts it off, and time the
+  computer sleeps counts. A send not yet confirmed is dropped; one you have
+  confirmed goes on, and Accounts says how it ended after you unlock. A scan
+  goes on too, with public keys and addresses alone, and is shown once you
+  unlock the same wallet. The lock screen forgets a half-typed password after
+  the idle time, where it said it had locked and kept it in the field, and
+  Create and Restore hide the recovery words until a key is pressed.
+- A send is reported as made only when the server answers with the id of the
+  transaction hodl signed; hodl showed whatever it answered. Any other answer is
+  reported as "may have been sent", with the transaction's id to look for.
 - A server showing another certificate than the pinned one is named on the
   Accounts screen even when another server of the chain connects. Until now that
   left only a line in the log. If the change is expected, remove the server's
   line from `known_hosts.toml` and restart; if not, someone may be intercepting
   the connection.
-- hodl wipes its own copies of a typed vault password, BIP-39 passphrase and
-  recovery words once it has used them. Some were freed as they were.
-- The recovery words of a new wallet were copied each time the screen showing
-  them was drawn, and no copy was wiped. Drawing that screen no longer copies
-  them, and hodl's own copy is wiped when you leave it.
-- The key made from the vault password and the decrypted contents of the vault
-  are wiped however opening or writing it ends. A wrong password left the key in
-  memory, and the decrypted seed was never wiped.
-- Unlocking a wallet and sending left copies of the wallet's seed in memory.
-  Each copy hodl keeps now stays where it was written and is wiped when dropped:
-  the open wallet's on lock, a send's once it is signed.
-- Private keys that hodl derives, to sign a send or to work out an Ethereum, BNB
-  or Monero address, are wiped after use, those of a send whose signing fails
-  too. They were left in memory.
-- The parsed recovery words, the working memory of the password's key derivation
-  (Argon2id), the hasher that makes the scan-cache key and Monero's scalars are
-  wiped once used, where they were freed as they were.
-- The key of the scan cache is wiped however its use ends. Unlocking a wallet
-  left a copy of it in memory.
+- Text from a server that hodl repeats, in errors, on screen, in the log and on
+  quitting, is cut short, and its control, direction and zero-width characters
+  are shown escaped or removed. Only some of it was cut or cleaned before.
+- A server or proxy that answers slowly or not at all can no longer hold hodl
+  for as long as it likes, with a scan or a send waiting on it. A request to an
+  Ethereum or BNB Smart Chain server is given up on after 60 seconds, redirects
+  and all. With Electrum, connecting (the name lookup and SOCKS5 included), the
+  TLS handshake and every reply each have 60 seconds in all.
+- A scan ends with an error naming the server when that server reports more than
+  any wallet uses: a used Bitcoin-family address past the first 10,000 of its
+  branch, or an Ethereum or BNB account with a balance past the first 1,000.
+  Balances too large to add up no longer wrap round to a small number: they stop
+  at the largest number hodl holds (on Ethereum and BNB Smart Chain about 18.4
+  coins) and are shown as "at least" that.
+- hodl wipes more of the secrets it holds in memory once it has used them: its
+  own copies of a typed vault password, BIP-39 passphrase and recovery words,
+  its copy of a new wallet's recovery words when you leave the screen showing
+  them, the key made from the vault password and the decrypted contents of the
+  vault, its copies of the wallet's seed, the private keys it derives, and the
+  key of the scan cache. The parsed recovery words, the working memory of the
+  key derivation (Argon2id) and Monero's scalars are wiped too.
 
 ## [0.8.0] - 2026-12-23
 
@@ -1192,7 +1187,8 @@ across every backend.
 
 - Workspace scaffold (M0): crates, CI lint/build/test on Linux.
 
-[Unreleased]: https://github.com/kryptic-sh/hodl/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hodl/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/kryptic-sh/hodl/releases/tag/v0.8.1
 [0.8.0]: https://github.com/kryptic-sh/hodl/releases/tag/v0.8.0
 [0.7.1]: https://github.com/kryptic-sh/hodl/releases/tag/v0.7.1
 [0.7.0]: https://github.com/kryptic-sh/hodl/releases/tag/v0.7.0
