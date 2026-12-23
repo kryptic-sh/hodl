@@ -315,10 +315,8 @@ fn default_chains() -> HashMap<ChainId, ChainConfig> {
         ChainId::BitcoinTestnet,
         cc(vec![
             ssl("testnet.aranguren.org", 51002),
-            ssl("testnet.qtornado.com", 51002),
             ssl("electrum.blockstream.info", 60002),
             ssl("ax101.blockeng.ch", 60002),
-            ssl("v22019051929289916.bestsrv.de", 50002),
         ]),
     );
     m.insert(

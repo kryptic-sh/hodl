@@ -62,6 +62,19 @@ and this project adheres to
 
 ### Security
 
+- **Electrum TLS connections check that the server holds the key of its
+  certificate.** Any handshake signature was accepted, so someone who could
+  intercept your connection passed the pin, or a first connection, with the
+  server's certificate, which is public. They could show false balances and
+  history, see which addresses you asked about, and hold back or read what you
+  sent. TLS through Tor was open to the exit node in the same way.
+- **Breaking: an Electrum certificate hodl cannot check is refused:** an X.509
+  v1 certificate, or one whose key is not RSA of 2048 to 8192 bits, P-256, P-384
+  or Ed25519. If your own server has such a certificate, reissue it as v3 with
+  one of those keys, and trust the new one when hodl asks. The default testnet
+  servers `testnet.qtornado.com` and `v22019051929289916.bestsrv.de` have v1
+  certificates and are no longer defaults; a `config.toml` saved from Settings
+  still lists them, so remove them there.
 - Dependencies updated to clear the advisories that turned `cargo-deny` red:
   RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 in `serde_json`
   (1.0.154 → 1.0.157), and the yanked `serde`, `serde_core` and `serde_derive`
@@ -201,6 +214,11 @@ and this project adheres to
 - Navio's transparent addresses derive at `m/84'/130'/0'`. navio-electrum uses
   coin type 0, so recovering hodl-derived NAV there needs a custom derivation
   path added. See `crates/hodl-chain-navio/README.md`.
+- **The idle lock works only on the Accounts screen.** On the Addresses,
+  Receive, Send and Settings screens an unlocked wallet stays unlocked, and on
+  the Accounts screen it does not lock while a scan runs, so a scan stuck on a
+  server that stopped answering keeps it open. Lock or quit before you leave
+  hodl unattended.
 
 ## [0.7.1] - 2026-05-06
 

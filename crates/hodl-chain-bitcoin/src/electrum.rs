@@ -291,6 +291,17 @@ fn map_tls_error(e: rustls::Error, host_port: &str) -> Error {
     Error::Network(format!("TLS error for {host_port}: {e}"))
 }
 
+/// Why a certificate that cannot be read is refused.
+fn unusable_certificate(e: rustls::Error) -> rustls::Error {
+    // rustls hands on webpki's error for the version as an opaque one.
+    let why = if format!("{e:?}").contains("UnsupportedCertVersion") {
+        "X.509 v1, reissue as v3".to_owned()
+    } else {
+        e.to_string()
+    };
+    rustls::Error::General(format!("the server's certificate cannot be used: {why}"))
+}
+
 /// Build a `rustls::ClientConfig` with TOFU cert pinning for the given
 /// `host:port`.
 ///
@@ -303,13 +314,14 @@ fn map_tls_error(e: rustls::Error, host_port: &str) -> Error {
 ///   `rustls::Error::General` carrying the mismatch details so `map_tls_error`
 ///   can upgrade it to `Error::TofuMismatch`.
 ///
-/// The cert chain itself is NOT validated against any CA bundle — Electrum
-/// servers overwhelmingly use self-signed certs. TOFU pinning is the
+/// The cert chain, name and dates are NOT validated against any CA bundle —
+/// Electrum servers overwhelmingly use self-signed certs. TOFU pinning is the
 /// wallet-appropriate trust model (Electrum desktop / Sparrow default).
 ///
-/// TLS-12/13 signature verification is intentionally bypassed (same as the
-/// previous `AcceptAnyServerCert`) — it would reject self-signed certs that
-/// use RSA keys without a certificate chain that rustls can verify.
+/// The handshake signature is verified against the certificate's key, with the
+/// algorithms of the crypto provider: a certificate is public, so only that
+/// shows the server is the one it was pinned for. A certificate whose key
+/// cannot be read for this, X.509 v1 among them, is refused.
 fn electrum_tls_config(
     host_port: String,
     pinned: Option<String>,
@@ -317,13 +329,18 @@ fn electrum_tls_config(
 ) -> Result<Arc<rustls::ClientConfig>> {
     use rustls::ClientConfig;
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::crypto::{
+        WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature,
+    };
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::server::ParsedCertificate;
 
     #[derive(Debug)]
     struct TofuVerifier {
         host_port: String,
         pinned: Option<String>,
         on_pinned: Arc<Mutex<Option<String>>>,
+        algorithms: WebPkiSupportedAlgorithms,
     }
 
     impl ServerCertVerifier for TofuVerifier {
@@ -335,6 +352,9 @@ fn electrum_tls_config(
             _ocsp_response: &[u8],
             _now: UnixTime,
         ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+            // Refused before it is pinned or compared: the signature check
+            // below could not read it either, and would not say why.
+            ParsedCertificate::try_from(end_entity).map_err(unusable_certificate)?;
             let computed = cert_fingerprint_sha256(end_entity.as_ref());
             match &self.pinned {
                 Some(saved) if saved == &computed => {
@@ -359,46 +379,36 @@ fn electrum_tls_config(
 
         fn verify_tls12_signature(
             &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &rustls::DigitallySignedStruct,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
         ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-            Ok(HandshakeSignatureValid::assertion())
+            verify_tls12_signature(message, cert, dss, &self.algorithms)
         }
 
         fn verify_tls13_signature(
             &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &rustls::DigitallySignedStruct,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
         ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-            Ok(HandshakeSignatureValid::assertion())
+            verify_tls13_signature(message, cert, dss, &self.algorithms)
         }
 
         fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-            use rustls::SignatureScheme::*;
-            vec![
-                RSA_PKCS1_SHA256,
-                RSA_PKCS1_SHA384,
-                RSA_PKCS1_SHA512,
-                ECDSA_NISTP256_SHA256,
-                ECDSA_NISTP384_SHA384,
-                ECDSA_NISTP521_SHA512,
-                RSA_PSS_SHA256,
-                RSA_PSS_SHA384,
-                RSA_PSS_SHA512,
-                ED25519,
-            ]
+            self.algorithms.supported_schemes()
         }
     }
 
+    let builder = ClientConfig::builder();
     let verifier = TofuVerifier {
         host_port,
         pinned,
         on_pinned,
+        algorithms: builder.crypto_provider().signature_verification_algorithms,
     };
 
-    let config = ClientConfig::builder()
+    let config = builder
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
@@ -471,9 +481,73 @@ pub fn p2sh_scripthash(script_hash: &[u8; 20]) -> String {
 }
 
 #[cfg(test)]
+mod test_server;
+
+#[cfg(test)]
 mod tests {
+    use super::test_server::serve;
     use super::*;
+    use rustls::SupportedProtocolVersion;
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
     use std::io::Cursor;
+
+    // Keys and certificates of the test server, made for these tests alone.
+    const CERT_V3: &[u8] = include_bytes!("../testdata/test-only-a-v3.cert.pem");
+    const CERT_V1: &[u8] = include_bytes!("../testdata/test-only-a-v1.cert.pem");
+    const KEY_OF_CERT: &[u8] = include_bytes!("../testdata/test-only-a.key.pem");
+    const OTHER_KEY: &[u8] = include_bytes!("../testdata/test-only-b.key.pem");
+    const VERSIONS: [&SupportedProtocolVersion; 2] =
+        [&rustls::version::TLS12, &rustls::version::TLS13];
+
+    fn fingerprint(cert: &[u8]) -> String {
+        cert_fingerprint_sha256(&CertificateDer::from_pem_slice(cert).unwrap())
+    }
+
+    /// Why a connection to a server of `cert` and `key` is refused.
+    fn refusal(
+        cert: &[u8],
+        key: &[u8],
+        version: &'static SupportedProtocolVersion,
+        pinned: Option<String>,
+    ) -> String {
+        let port = serve(cert, key, version);
+        let connected = ElectrumClient::connect_tls("127.0.0.1", port, pinned);
+        connected.err().expect("refused").to_string()
+    }
+
+    #[test]
+    fn a_server_with_the_key_of_its_certificate_is_accepted() {
+        for version in VERSIONS {
+            let fp = fingerprint(CERT_V3);
+            let port = serve(CERT_V3, KEY_OF_CERT, version);
+            let (_, new) = ElectrumClient::connect_tls("127.0.0.1", port, None).unwrap();
+            assert_eq!(new, Some(fp.clone()));
+            let port = serve(CERT_V3, KEY_OF_CERT, version);
+            let (_, new) = ElectrumClient::connect_tls("127.0.0.1", port, Some(fp)).unwrap();
+            assert_eq!(new, None);
+        }
+    }
+
+    #[test]
+    fn a_server_without_the_key_of_its_certificate_is_refused() {
+        for version in VERSIONS {
+            for pinned in [None, Some(fingerprint(CERT_V3))] {
+                let why = refusal(CERT_V3, OTHER_KEY, version, pinned);
+                assert!(why.contains("BadSignature"), "{version:?}: {why}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_x509_v1_certificate_is_refused_with_what_to_do() {
+        for version in VERSIONS {
+            for pinned in [None, Some(fingerprint(CERT_V1))] {
+                let why = refusal(CERT_V1, KEY_OF_CERT, version, pinned);
+                assert!(why.contains("X.509 v1, reissue as v3"), "{why}");
+            }
+        }
+    }
 
     /// Fake transport: pre-load response bytes, capture writes in a Vec.
     struct MockTransport {

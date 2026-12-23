@@ -114,6 +114,19 @@ under Known limitations, so the fix, meant for 0.8.1, also updates that list.
   against a fake node that checks which sender it is asked about. No send gets
   past that call today, so prove the whole send on a test network too.
 
+## The idle lock works only on the Accounts screen (found at the 0.8.0 review, 2026-12-23)
+
+Read from the code, not run. The 0.8.0 changelog lists it under Known
+limitations, so a fix also removes its entry there while 0.8.0 is unreleased.
+
+- `App::run` (`crates/hodl-tui/src/app.rs`) compares `last_activity` with
+  `idle_timeout` only in the `Screen::Accounts` arm. The Addresses, Receive,
+  Send and Settings screens never lock. Fix: one check for every unlocked
+  screen, the ones with their own event loop included, with a test per screen.
+- The same arm resets `last_activity` while `AccountState::is_scanning`, so a
+  scan stuck on a silent server (next entry) holds the lock off for good. Fix:
+  stop counting a running scan as activity, or bound how long it counts.
+
 ## Electrum sockets have no timeouts (found at the 0.8.0 review, 2026-12-23)
 
 Read from the code, not run. `ElectrumClient`
