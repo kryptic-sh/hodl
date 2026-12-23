@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use hodl_core::error::{Error, Result};
 use hodl_core::{
@@ -15,9 +16,9 @@ use crate::electrum::{ElectrumClient, Utxo, p2pkh_scripthash, p2sh_scripthash, p
 use crate::network::NetworkParams;
 use crate::prevtx::{UNREADABLE, output_of, txid};
 use crate::psbt::{
-    Outpoint, TxInput, TxOutput, build_psbt, decode_p2wpkh_address, estimate_vsize, hash160,
-    in_coins, p2pkh_script, p2sh_p2wpkh_redeem_script, p2sh_script, p2wpkh_script, select_coins,
-    select_for_send, sign_inputs, sign_inputs_legacy_p2pkh, sign_inputs_p2sh_p2wpkh,
+    Outpoint, TxInput, TxOutput, decode_p2wpkh_address, estimate_vsize, hash160, in_coins,
+    p2pkh_script, p2sh_p2wpkh_redeem_script, p2sh_script, p2wpkh_script, select_for_send,
+    sign_inputs, sign_inputs_legacy_p2pkh, sign_inputs_p2sh_p2wpkh,
 };
 
 /// No used address is taken at this index of a branch or past it, far above
@@ -200,8 +201,7 @@ pub const SEQUENCE_FINAL: u32 = 0xffff_ffff;
 
 /// Per-input derivation hint: which `(account, change, index)` path owns
 /// the address that funded this input. Passed from `build_tx_multi_source`
-/// to `sign_multi_source` so the signer can derive the right key per input
-/// without touching the seed directly at the PSBT level.
+/// to `sign_multi_source` so the signer can derive the right key per input.
 #[derive(Clone, Debug)]
 pub struct InputHint {
     pub account: u32,
@@ -337,107 +337,6 @@ impl BitcoinChain {
     /// private `utxos_for` helper.
     pub fn listunspent(&self, addr: &Address) -> Result<Vec<Utxo>> {
         self.utxos_for(addr)
-    }
-
-    /// Build a PSBT and collect per-input signing keys.
-    ///
-    /// All inputs come from one source address (account/change/index).
-    /// Change is sent to the next index in the change branch (branch=1).
-    ///
-    /// Returns `(UnsignedTx, per-input private key bytes)`.
-    pub fn build_tx_for_address(
-        &self,
-        seed: &[u8; 64],
-        account: u32,
-        change_branch: u32,
-        index: u32,
-        params: &SendParams,
-    ) -> Result<(UnsignedTx, Vec<PrivateKeyBytes>)> {
-        check_sendable(self.params.chain_id)?;
-        // One input, a recipient and change, until coins are selected.
-        let size =
-            |inputs, outputs: usize| estimate_vsize(self.purpose, inputs, &[22, 22][..outputs]);
-        let fee_sats = checked_fee(&self.params, params.fee, size(1, 2))?;
-
-        let amount_sats = params.amount.atoms() as u64;
-        let utxos = self.utxos_for(&params.from)?;
-        let (selected_utxos, change_sats) = select_coins(utxos, amount_sats, fee_sats)?;
-
-        // Re-estimate fee with actual input count.
-        let n_in = selected_utxos.len();
-        let n_out = if change_sats > 0 { 2 } else { 1 };
-        let fee_sats = checked_fee(&self.params, params.fee, size(n_in, n_out))?;
-
-        // Re-run selection with refined fee.
-        let (selected_utxos, change_sats) =
-            select_coins(self.utxos_for(&params.from)?, amount_sats, fee_sats)?;
-        let n_out = if change_sats > 0 { 2 } else { 1 };
-        let source = InputHint {
-            account,
-            change: change_branch,
-            index,
-        };
-        self.check_coins(seed, &selected_utxos, &vec![source; selected_utxos.len()])?;
-
-        // Source key + pubkey.
-        let xprv = derive_xprv(
-            seed,
-            self.purpose,
-            &self.params,
-            account,
-            change_branch,
-            index,
-        )?;
-        let source_key_bytes = xprv.private_key().to_bytes();
-        let pubkey: [u8; 33] = xprv.public_key().to_bytes();
-        let pubkey_hash = hash160(&pubkey);
-
-        // Recipient script.
-        let recipient_hash = decode_p2wpkh_address(params.to.as_str(), self.params.bech32_hrp)?;
-        let recipient_script = p2wpkh_script(&recipient_hash);
-
-        // Build inputs.
-        let mut tx_inputs = Vec::with_capacity(selected_utxos.len());
-        for utxo in &selected_utxos {
-            let outpoint = Outpoint::from_str(&utxo.tx_hash, utxo.tx_pos)?;
-            tx_inputs.push(TxInput {
-                outpoint,
-                sequence: SEQUENCE_FINAL,
-                value_sats: utxo.value,
-                pubkey_hash,
-                pubkey,
-            });
-        }
-
-        // Build outputs.
-        let mut tx_outputs = Vec::with_capacity(n_out);
-        tx_outputs.push(TxOutput {
-            script_pubkey: recipient_script,
-            value_sats: amount_sats,
-        });
-        if change_sats > 0 {
-            let change_xprv = derive_xprv(seed, self.purpose, &self.params, account, 1, index + 1)?;
-            let change_pubkey: [u8; 33] = change_xprv.public_key().to_bytes();
-            let change_hash = hash160(&change_pubkey);
-            tx_outputs.push(TxOutput {
-                script_pubkey: p2wpkh_script(&change_hash),
-                value_sats: change_sats,
-            });
-        }
-
-        let raw_psbt = build_psbt(&tx_inputs, &tx_outputs)?;
-        let unsigned = UnsignedTx {
-            chain: self.params.chain_id,
-            raw: raw_psbt,
-        };
-
-        // Provide one key per input (all the same address here).
-        let key_bytes: [u8; 32] = source_key_bytes.into();
-        let keys: Vec<PrivateKeyBytes> = (0..tx_inputs.len())
-            .map(|_| PrivateKeyBytes(key_bytes))
-            .collect();
-
-        Ok((unsigned, keys))
     }
 
     /// Scan the receive and change addresses of `account`, perform coin
@@ -625,8 +524,7 @@ impl BitcoinChain {
 
     /// Sign every input using the per-input derivation hints produced by
     /// `build_tx_multi_source`. `change_sats` must be the value returned by
-    /// that call — passing it directly avoids a redundant `select_coins` run
-    /// and ensures the output set matches exactly.
+    /// that call: the outputs are made from it.
     #[allow(clippy::too_many_arguments)]
     pub fn sign_multi_source(
         &self,
@@ -643,7 +541,8 @@ impl BitcoinChain {
         let sequence = if rbf { SEQUENCE_RBF } else { SEQUENCE_FINAL };
 
         let mut tx_inputs: Vec<TxInput> = Vec::with_capacity(selected_utxos.len());
-        let mut key_bytes_vec: Vec<[u8; 32]> = Vec::with_capacity(selected_utxos.len());
+        // Sized at once: growing it would leave copies of the keys behind.
+        let mut keys = Zeroizing::new(Vec::<[u8; 32]>::with_capacity(selected_utxos.len()));
 
         for (utxo, hint) in selected_utxos.iter().zip(hints.iter()) {
             let xprv = derive_xprv(
@@ -664,8 +563,8 @@ impl BitcoinChain {
                 pubkey_hash,
                 pubkey,
             });
-            let kb: [u8; 32] = xprv.private_key().to_bytes().into();
-            key_bytes_vec.push(kb);
+            let key = Zeroizing::new(xprv.to_bytes());
+            keys.push(*key);
         }
 
         let recipient_script =
@@ -687,94 +586,12 @@ impl BitcoinChain {
         }
 
         let signed_bytes = match self.purpose {
-            Purpose::Bip44 => sign_inputs_legacy_p2pkh(
-                self.params.chain_id,
-                &tx_inputs,
-                &tx_outputs,
-                &key_bytes_vec,
-            )?,
-            Purpose::Bip49 => sign_inputs_p2sh_p2wpkh(&tx_inputs, &tx_outputs, &key_bytes_vec)?,
-            _ => sign_inputs(&tx_inputs, &tx_outputs, &key_bytes_vec)?,
+            Purpose::Bip44 => {
+                sign_inputs_legacy_p2pkh(self.params.chain_id, &tx_inputs, &tx_outputs, &keys)?
+            }
+            Purpose::Bip49 => sign_inputs_p2sh_p2wpkh(&tx_inputs, &tx_outputs, &keys)?,
+            _ => sign_inputs(&tx_inputs, &tx_outputs, &keys)?,
         };
-        Ok(SignedTx {
-            chain: self.params.chain_id,
-            raw: signed_bytes,
-        })
-    }
-
-    /// Sign all inputs in a PSBT with a slice of per-input private keys.
-    ///
-    /// The PSBT raw bytes from `build_tx_for_address` are parsed back to
-    /// reconstruct the input/output structure needed for BIP-143.
-    #[allow(clippy::too_many_arguments)]
-    pub fn sign_with_keys(
-        &self,
-        seed: &[u8; 64],
-        account: u32,
-        change_branch: u32,
-        index: u32,
-        utxos: &[crate::electrum::Utxo],
-        params: &SendParams,
-        keys: &[PrivateKeyBytes],
-    ) -> Result<SignedTx> {
-        check_sendable(self.params.chain_id)?;
-        let n_out = if utxos.len() == 1 { 1 } else { 2 };
-        let size = estimate_vsize(self.purpose, utxos.len(), &[22, 22][..n_out]);
-        let fee_sats = checked_fee(&self.params, params.fee, size)?;
-
-        let amount_sats = params.amount.atoms() as u64;
-        let (selected_utxos, change_sats) = select_coins(utxos.to_vec(), amount_sats, fee_sats)?;
-        let source = InputHint {
-            account,
-            change: change_branch,
-            index,
-        };
-        self.check_coins(seed, &selected_utxos, &vec![source; selected_utxos.len()])?;
-
-        let xprv = derive_xprv(
-            seed,
-            self.purpose,
-            &self.params,
-            account,
-            change_branch,
-            index,
-        )?;
-        let pubkey: [u8; 33] = xprv.public_key().to_bytes();
-        let pubkey_hash = hash160(&pubkey);
-
-        let recipient_hash = decode_p2wpkh_address(params.to.as_str(), self.params.bech32_hrp)?;
-        let recipient_script = p2wpkh_script(&recipient_hash);
-
-        let mut tx_inputs = Vec::with_capacity(selected_utxos.len());
-        for utxo in &selected_utxos {
-            let outpoint = Outpoint::from_str(&utxo.tx_hash, utxo.tx_pos)?;
-            tx_inputs.push(TxInput {
-                outpoint,
-                sequence: SEQUENCE_FINAL,
-                value_sats: utxo.value,
-                pubkey_hash,
-                pubkey,
-            });
-        }
-
-        let n_out = if change_sats > 0 { 2 } else { 1 };
-        let mut tx_outputs = Vec::with_capacity(n_out);
-        tx_outputs.push(TxOutput {
-            script_pubkey: recipient_script,
-            value_sats: amount_sats,
-        });
-        if change_sats > 0 {
-            let change_xprv = derive_xprv(seed, self.purpose, &self.params, account, 1, index + 1)?;
-            let change_pubkey: [u8; 33] = change_xprv.public_key().to_bytes();
-            let change_hash = hash160(&change_pubkey);
-            tx_outputs.push(TxOutput {
-                script_pubkey: p2wpkh_script(&change_hash),
-                value_sats: change_sats,
-            });
-        }
-
-        let raw_key_slice: Vec<[u8; 32]> = keys.iter().map(|k| k.0).collect();
-        let signed_bytes = sign_inputs(&tx_inputs, &tx_outputs, &raw_key_slice)?;
         Ok(SignedTx {
             chain: self.params.chain_id,
             raw: signed_bytes,
@@ -1046,17 +863,18 @@ impl Chain for BitcoinChain {
     }
 
     fn build_tx(&self, _params: SendParams) -> Result<UnsignedTx> {
-        // The trait-level build_tx is intentionally thin; use build_tx_for_address
-        // for Bitcoin which needs per-input keys and UTXO data.
+        // The trait-level build_tx is intentionally thin; use build_tx_multi_source
+        // for Bitcoin, which needs per-input hints and UTXO data.
         Err(Error::Chain(
-            "use BitcoinChain::build_tx_for_address for Bitcoin send".into(),
+            "use BitcoinChain::build_tx_multi_source for Bitcoin send".into(),
         ))
     }
 
     fn sign(&self, _tx: UnsignedTx, _key: &PrivateKeyBytes) -> Result<SignedTx> {
-        // Single-key trait path does not apply to Bitcoin multi-input; use sign_with_keys.
+        // Single-key trait path does not apply to Bitcoin multi-input; use
+        // sign_multi_source.
         Err(Error::Chain(
-            "use BitcoinChain::sign_with_keys for Bitcoin send".into(),
+            "use BitcoinChain::sign_multi_source for Bitcoin send".into(),
         ))
     }
 
@@ -1075,8 +893,8 @@ impl Chain for BitcoinChain {
         index: u32,
     ) -> Result<PrivateKeyBytes> {
         let xprv = derive_xprv(seed, self.purpose, &self.params, account, change, index)?;
-        let key_bytes: [u8; 32] = xprv.private_key().to_bytes().into();
-        Ok(PrivateKeyBytes(key_bytes))
+        let key = Zeroizing::new(xprv.to_bytes());
+        Ok(PrivateKeyBytes(*key))
     }
 }
 
@@ -1171,7 +989,6 @@ mod tests;
 mod chain_tests {
     use super::*;
     use crate::electrum::Utxo;
-    use crate::psbt::select_coins;
 
     /// Build a pool the same way `build_tx_multi_source_inner` does, then
     /// verify that hint pairing correctly associates each selected UTXO with
@@ -1225,46 +1042,27 @@ mod chain_tests {
         // Largest-first sort (mirrors build_tx_multi_source_inner).
         pool.sort_by_key(|(u, _)| std::cmp::Reverse(u.value));
 
-        let amount_sats = 60_000u64;
-        // Custom fee: 1_000 sats flat.
-        let fee_sats = 1_000u64;
+        // A flat fee of 1_000. The two 30k coins fall short of it, so the 20k
+        // one is spent too.
+        let (count, fee_sats, change_sats) = select_for_send(
+            pool.iter().map(|(u, _)| u.value),
+            60_000,
+            546,
+            |_, _| Ok(1_000),
+            ChainId::Bitcoin,
+        )
+        .unwrap();
+        assert_eq!((count, fee_sats, change_sats), (3, 1_000, 19_000));
 
-        let utxos_only: Vec<Utxo> = pool.iter().map(|(u, _)| u.clone()).collect();
-        let (selected_utxos, change_sats) =
-            select_coins(utxos_only, amount_sats, fee_sats).unwrap();
-
-        // Greedy on [30k, 30k, 20k]: 30k + 30k = 60k covers 60k + 1k? No —
-        // 60k < 61k.  So all three are needed: 80k total, change = 80k - 61k = 19k.
-        // Actually: 30k + 30k = 60k < 61k, then add 20k = 80k >= 61k.
-        assert_eq!(selected_utxos.len(), 3);
-        assert_eq!(change_sats, 80_000 - 61_000);
-
-        // Pair hints.
-        let mut selected_hints: Vec<InputHint> = Vec::new();
-        for sel in &selected_utxos {
-            let hint = pool
-                .iter()
-                .find(|(u, _)| u.tx_hash == sel.tx_hash && u.tx_pos == sel.tx_pos)
-                .map(|(_, h)| h.clone())
-                .expect("hint must exist for every selected UTXO");
-            selected_hints.push(hint);
-        }
-
-        assert_eq!(selected_hints.len(), 3);
-
-        // The two 30k UTXOs come from indices 0 and 1; the 20k from index 0.
-        // After sort the order is: (aa,0,30k), (bb,0,30k), (aa,1,20k).
-        // Verify accounts and change levels are all 0 (external chain).
-        for h in &selected_hints {
-            assert_eq!(h.account, 0);
-            assert_eq!(h.change, 0);
-        }
-
-        // The two 30k inputs come from indices 0 and 1 respectively.
-        // (aa,0) → index 0, (bb,0) → index 1, (aa,1) → index 0.
-        let indices: Vec<u32> = selected_hints.iter().map(|h| h.index).collect();
-        assert!(indices.contains(&0), "index 0 must appear");
-        assert!(indices.contains(&1), "index 1 must appear");
+        // Each coin keeps the path of its own address: (aa,0) and (aa,1) are
+        // of index 0, (bb,0) of index 1.
+        let (selected, hints): (Vec<Utxo>, Vec<InputHint>) = pool.into_iter().take(count).unzip();
+        let paired: Vec<(&str, u32, u32)> = selected
+            .iter()
+            .zip(&hints)
+            .map(|(u, h)| (&u.tx_hash[..2], u.tx_pos, h.index))
+            .collect();
+        assert_eq!(paired, [("aa", 0, 0), ("bb", 0, 1), ("aa", 1, 0)]);
     }
 
     /// Verify `sign_multi_source` with rbf=true produces a signed tx where

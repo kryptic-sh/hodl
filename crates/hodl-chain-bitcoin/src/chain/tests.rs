@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::electrum::REPLY_TIMEOUT;
 use crate::prevtx::tests::{BIP_143, BLOCK_170};
-use crate::psbt::{dsha256, serialize_unsigned_tx_legacy};
+use crate::psbt::{bip143_sighash, dsha256, serialize_unsigned_tx_legacy};
 
 const SEED: [u8; 64] = [7; 64];
 
@@ -381,34 +381,6 @@ fn a_lie_about_one_coin_of_two_is_refused_where_signatures_cover_values() {
 }
 
 #[test]
-fn signing_one_address_checks_its_coins() {
-    let params = NetworkParams::BITCOIN_MAINNET;
-    let script = own_script(&params, Purpose::Bip84);
-    let (txid, raw) = previous(&script, HELD, 1);
-    let server = Server {
-        previous: HashMap::from([(txid.clone(), raw)]),
-        ..Server::default()
-    };
-    let to = derive_address(&SEED, Purpose::Bip84, &params, 0, 0, 5).unwrap();
-    let send = SendParams {
-        from: Address::new(String::new(), ChainId::Bitcoin),
-        to: Address::new(to, ChainId::Bitcoin),
-        amount: Amount::from_atoms(1_000, ChainId::Bitcoin),
-        fee: rate(10),
-    };
-    let chain = connect(params, server);
-    let understated = Utxo {
-        tx_hash: txid,
-        tx_pos: 0,
-        height: 1,
-        value: HELD / 2,
-    };
-    let signed = chain.sign_with_keys(&SEED, 0, 0, 0, &[understated], &send, &[]);
-    let why = signed.unwrap_err().to_string();
-    assert!(why.contains(&format!("and it holds {HELD}")), "{why}");
-}
-
-#[test]
 fn a_server_that_goes_silent_over_a_previous_transaction_is_named() {
     let params = NetworkParams::DOGECOIN_MAINNET;
     let server = Server {
@@ -606,6 +578,82 @@ fn a_coin_on_the_change_branch_is_spent() {
         // Signed with the change address's key.
         assert!(signed.raw.windows(33).any(|w| w == pubkey), "{chain_id:?}");
     }
+}
+
+#[test]
+fn each_input_is_signed_with_the_key_of_its_own_address() {
+    use k256::ecdsa::signature::hazmat::PrehashVerifier;
+    use k256::ecdsa::{Signature, VerifyingKey};
+
+    let params = NetworkParams::BITCOIN_MAINNET;
+    // Nothing to read: signing asks no server.
+    let unused = Box::new(std::io::Cursor::new(Vec::new()));
+    let chain = BitcoinChain::new(params.clone(), ElectrumClient::from_transport(unused));
+    let address =
+        |change, index| derive_address(&SEED, Purpose::Bip84, &params, 0, change, index).unwrap();
+    let hash_of = |change, index| decode_p2wpkh_address(&address(change, index), "bc").unwrap();
+
+    let mut utxos = Vec::new();
+    let mut hints = Vec::new();
+    let mut inputs = Vec::new();
+    for (byte, tx_pos, value, index) in [("aa", 0, 60_000, 0), ("bb", 1, 40_000, 1)] {
+        let tx_hash = byte.repeat(32);
+        inputs.push(TxInput {
+            outpoint: Outpoint::from_str(&tx_hash, tx_pos).unwrap(),
+            sequence: SEQUENCE_FINAL,
+            value_sats: value,
+            pubkey_hash: hash_of(0, index),
+            // The sighash does not read it.
+            pubkey: [0; 33],
+        });
+        utxos.push(Utxo {
+            tx_hash,
+            tx_pos,
+            height: 1,
+            value,
+        });
+        hints.push(InputHint {
+            account: 0,
+            change: 0,
+            index,
+        });
+    }
+    let outputs = [(hash_of(0, 5), 70_000), (hash_of(1, 0), 29_000)];
+    let outputs = outputs.map(|(hash, value_sats)| TxOutput {
+        script_pubkey: p2wpkh_script(&hash),
+        value_sats,
+    });
+    let send = SendParams {
+        from: Address::new(String::new(), params.chain_id),
+        to: Address::new(address(0, 5), params.chain_id),
+        amount: Amount::from_atoms(70_000, params.chain_id),
+        fee: rate(1),
+    };
+    let signed = chain
+        .sign_multi_source(&SEED, 0, &send, false, &hints, &utxos, 29_000)
+        .unwrap();
+
+    // Before the witnesses: version, marker and flag, two inputs with empty
+    // scripts and two outputs, each list after its count.
+    let mut rest = &signed.raw[4 + 2 + 1 + 2 * 41 + 1 + 2 * 31..];
+    for (i, input) in inputs.iter().enumerate() {
+        // A stack of two: the signature with its type, then the public key.
+        assert_eq!(rest[0], 2);
+        let (signature, tail) = rest[2..].split_at(usize::from(rest[1]));
+        assert_eq!(tail[0], 33);
+        let pubkey = &tail[1..34];
+        assert_eq!(hash160(pubkey), input.pubkey_hash, "input {i}");
+        let (der, sighash_type) = signature.split_at(signature.len() - 1);
+        assert_eq!(sighash_type, [1u8]);
+        let sighash = bip143_sighash(&inputs, &outputs, i, 2, 0);
+        VerifyingKey::from_sec1_bytes(pubkey)
+            .unwrap()
+            .verify_prehash(&sighash, &Signature::from_der(der).unwrap())
+            .unwrap_or_else(|e| panic!("input {i}: {e}"));
+        rest = &tail[34..];
+    }
+    // All that is left is the locktime.
+    assert_eq!(rest, [0u8; 4]);
 }
 
 /// A wallet of `coins` coins of [`HELD`] each, on the first address.

@@ -1,5 +1,6 @@
 use bip32::{ChildNumber, DerivationPath, XPrv};
 use hodl_core::error::{Error, Result};
+use zeroize::Zeroizing;
 
 use crate::address;
 
@@ -9,13 +10,13 @@ fn eth_path(account: u32, index: u32) -> String {
 }
 
 /// Derive the 32-byte secp256k1 secret scalar for a given account/index.
-pub fn derive_secret_key(seed: &[u8; 64], account: u32, index: u32) -> Result<[u8; 32]> {
+pub fn derive_secret_key(seed: &[u8; 64], account: u32, index: u32) -> Result<Zeroizing<[u8; 32]>> {
     let path: DerivationPath = eth_path(account, index)
         .parse()
         .map_err(|e: bip32::Error| Error::Chain(format!("derivation path: {e}")))?;
     let xprv = XPrv::derive_from_path(seed, &path)
         .map_err(|e| Error::Chain(format!("key derivation: {e}")))?;
-    Ok(xprv.private_key().to_bytes().into())
+    Ok(Zeroizing::new(xprv.to_bytes()))
 }
 
 /// Derive the EIP-55 checksummed Ethereum address for a given account/index.
@@ -24,7 +25,7 @@ pub fn derive_secret_key(seed: &[u8; 64], account: u32, index: u32) -> Result<[u
 /// Secret key → k256 public key → uncompressed 64-byte X||Y → keccak256 → last 20 bytes.
 pub fn derive_address(seed: &[u8; 64], account: u32, index: u32) -> Result<String> {
     let secret_bytes = derive_secret_key(seed, account, index)?;
-    let signing_key = k256::ecdsa::SigningKey::from_bytes((&secret_bytes).into())
+    let signing_key = k256::ecdsa::SigningKey::from_bytes((&*secret_bytes).into())
         .map_err(|e| Error::Chain(format!("invalid secret key: {e}")))?;
     Ok(address_of(signing_key.verifying_key()))
 }
@@ -67,6 +68,8 @@ fn address_of(verifying_key: &k256::ecdsa::VerifyingKey) -> String {
 
 #[cfg(test)]
 mod tests {
+    use zeroize::ZeroizeOnDrop;
+
     use super::*;
 
     // "abandon" × 11 + "about", no passphrase — standard BIP-39 test seed.
@@ -83,6 +86,12 @@ mod tests {
         // m/44'/60'/0'/0/0 — canonical vector from ethers-rs / MyEtherWallet.
         let addr = derive_address(&seed, 0, 0).unwrap();
         assert_eq!(addr, "0x9858EfFD232B4033E47d90003D41EC34EcaEda94");
+    }
+
+    #[test]
+    fn a_secret_key_is_wiped_on_drop() {
+        fn wipes<T: ZeroizeOnDrop>(_: &T) {}
+        wipes(&derive_secret_key(&seed_bytes(), 0, 0).unwrap());
     }
 
     #[test]

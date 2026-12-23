@@ -276,8 +276,8 @@ impl Chain for EthereumChain {
         _change: u32,
         index: u32,
     ) -> Result<PrivateKeyBytes> {
-        let bytes = derive::derive_secret_key(seed, account, index)?;
-        Ok(PrivateKeyBytes(bytes))
+        let key = derive::derive_secret_key(seed, account, index)?;
+        Ok(PrivateKeyBytes(*key))
     }
 }
 

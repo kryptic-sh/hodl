@@ -20,6 +20,7 @@ tiny-keccak = { workspace = true }
 hex.workspace = true
 bip32.workspace = true
 tracing.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 hex.workspace = true

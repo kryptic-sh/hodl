@@ -149,6 +149,9 @@ and this project adheres to
 - Unlocking a wallet and sending left copies of the wallet's seed in memory.
   Each copy hodl keeps now stays where it was written and is wiped when dropped:
   the open wallet's on lock, a send's once it is signed.
+- Private keys that hodl derives, to sign a send or to work out an Ethereum, BNB
+  or Monero address, are wiped after use, those of a send whose signing fails
+  too. They were left in memory.
 
 ## [0.8.0] - 2026-12-23
 

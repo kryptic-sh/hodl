@@ -15,21 +15,21 @@ use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 use curve25519_dalek::scalar::Scalar;
 use hodl_core::error::{Error, Result};
 use tiny_keccak::{Hasher, Keccak};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Spend and view key pair derived from a BIP-39 seed via the Ledger scheme.
-#[derive(Zeroize)]
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct MoneroKeys {
     pub spend: [u8; 32],
     pub view: [u8; 32],
 }
 
 /// Keccak-256 (original, not SHA3-256) of the input bytes.
-fn keccak256(input: &[u8]) -> [u8; 32] {
+fn keccak256(input: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut k = Keccak::v256();
     k.update(input);
-    let mut out = [0u8; 32];
-    k.finalize(&mut out);
+    let mut out = Zeroizing::new([0u8; 32]);
+    k.finalize(&mut *out);
     out
 }
 
@@ -37,9 +37,9 @@ fn keccak256(input: &[u8]) -> [u8; 32] {
 ///
 /// Equivalent to Monero's sc_reduce32. Uses curve25519-dalek which
 /// implements the reduction internally via from_bytes_mod_order.
-fn sc_reduce32(input: [u8; 32]) -> [u8; 32] {
-    let s = Scalar::from_bytes_mod_order(input);
-    s.to_bytes()
+fn sc_reduce32(input: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    let s = Scalar::from_bytes_mod_order(*input);
+    Zeroizing::new(s.to_bytes())
 }
 
 /// Derive Monero spend + view keys from a 64-byte BIP-39 seed.
@@ -53,14 +53,15 @@ pub fn derive_keys(seed: &[u8; 64]) -> Result<MoneroKeys> {
         .map_err(|e: bip32::Error| Error::Chain(format!("derivation path: {e}")))?;
     let xprv = XPrv::derive_from_path(seed, &path)
         .map_err(|e| Error::Chain(format!("key derivation: {e}")))?;
-    let raw: [u8; 32] = xprv.private_key().to_bytes().into();
+    let raw = Zeroizing::new(xprv.to_bytes());
 
-    let spend_hash = keccak256(&raw);
-    let spend = sc_reduce32(spend_hash);
-    let view_hash = keccak256(&spend);
-    let view = sc_reduce32(view_hash);
+    let spend = sc_reduce32(&keccak256(&*raw));
+    let view = sc_reduce32(&keccak256(&*spend));
 
-    Ok(MoneroKeys { spend, view })
+    Ok(MoneroKeys {
+        spend: *spend,
+        view: *view,
+    })
 }
 
 /// Derive the ed25519 public key for a Monero secret key scalar.
@@ -98,6 +99,12 @@ mod tests {
         let k2 = derive_keys(&seed).unwrap();
         assert_eq!(k1.spend, k2.spend, "spend key must be deterministic");
         assert_eq!(k1.view, k2.view, "view key must be deterministic");
+    }
+
+    #[test]
+    fn the_keys_are_wiped_on_drop() {
+        fn wipes<T: ZeroizeOnDrop>(_: &T) {}
+        wipes(&derive_keys(&seed_bytes()).unwrap());
     }
 
     #[test]

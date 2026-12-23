@@ -62,7 +62,7 @@ next changed.
 Leave: `onboarding::event_loop`, `lock::draw_locked`, `tofu_overlay::draw`,
 `help::draw`, `AccountState::handle_key`, `scan_used_addresses_streaming` and
 `build_tx_multi_source_inner` are each one layout, one key table or one loop.
-`default_chains` is a list. `build_tx_for_address` is dead (slice 6).
+`default_chains` is a list.
 
 ### Where `App::run` skips a redraw
 
@@ -199,8 +199,8 @@ and leaves no exit path without its wipe.
    `sign_inputs_legacy_p2pkh` (Dogecoin, and Bitcoin Cash with its fork id), and
    from `sign_multi_source` with a fixed seed and a `Custom` fee. Add the
    sighash of the published BIP-143 P2WPKH example. Pin the results of
-   `estimate_vsize`, `select_coins` and `apply_fee_fallback` too. Show each red
-   by changing one input. Today the sighash tests only compare the code with
+   `estimate_vsize`, `select_for_send` and `apply_fee_fallback` too. Show each
+   red by changing one input. Today the sighash tests only compare the code with
    itself.
 3. **Pin Ethereum signed bytes.** Tests only. The raw bytes of a fixed
    `Eip1559Tx` signed with a fixed key, checked once against an independent
@@ -215,16 +215,13 @@ and leaves no exit path without its wipe.
    `use_self` decide how moved items are written. Must not change behaviour:
    slices 2 to 4 stay green.
 6. **Delete dead code** (three commits).
-   - Bitcoin: `build_tx_for_address`, `sign_with_keys`, `listunspent`,
-     `build_psbt` with its serializer and test; fold `build_tx_multi_source`
-     into its inner function. Reword the `Chain` trait errors that name them.
+   - Bitcoin: `listunspent`; fold `build_tx_multi_source` into its inner
+     function.
    - The rest: the chain picker of the address book (`open_chain_picker`,
      `Mode::ChainPicker`, `pending_chain`), `run_default`, `run_with_timeout`,
      `new_unlock_with_timeout`, `sign_and_broadcast`, `TofuOrigin`,
      `eth_get_transaction_by_hash`, `eth_get_transaction_receipt`, and the
-     network fields nothing reads. A test in `chain/tests.rs` calls
-     `sign_with_keys`: it goes with it. Keep `DaemonRpcClient` for Monero
-     sending.
+     network fields nothing reads. Keep `DaemonRpcClient` for Monero sending.
    - `xtask`, whose one command does nothing, with its alias in
      `.cargo/config.toml` and its workspace entry.
 
@@ -250,7 +247,7 @@ old module re-exports every public item.
    `UsedAddress`, `WalletScan`, the scan methods). The scan is a child of
    `chain` because it reads private fields and `scripthash_for`. The lib
    re-exports stay.
-10. **`psbt.rs`.** `coins.rs` (vsize and `select_coins`), `script.rs` (script
+10. **`psbt.rs`.** `coins.rs` (vsize and `select_for_send`), `script.rs` (script
     builders, `decode_p2wpkh_address`, `hash160`, `push_data`), `tx.rs`
     (`Outpoint`, `TxInput`, `TxOutput`, `write_varint`, `dsha256`),
     `sighash.rs`, `sign.rs` (serializers, `sign_inputs*`). `tx.rs` keeps

@@ -7,7 +7,7 @@
 use core::str::FromStr;
 
 use bip32::{DerivationPath, XPrv, XPub};
-use zeroize::ZeroizeOnDrop;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::error::{Result, WalletError};
 use crate::mnemonic::Seed;
@@ -31,8 +31,8 @@ impl ExtendedPrivKey {
     }
 
     /// Encode as BIP-32 base58check string ("xprv..." on mainnet defaults).
-    pub fn to_extended_key_string(&self) -> String {
-        self.inner.to_string(bip32::Prefix::XPRV).to_string()
+    pub fn to_extended_key_string(&self) -> Zeroizing<String> {
+        self.inner.to_string(bip32::Prefix::XPRV)
     }
 }
 

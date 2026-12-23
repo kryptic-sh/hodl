@@ -1,4 +1,4 @@
-//! PSBT v0 (BIP-174) builder + BIP-143 segwit sighash + k256 ECDSA signing.
+//! BIP-143 segwit sighash + k256 ECDSA signing.
 //!
 //! Scope: segwit-v0 P2WPKH and legacy P2PKH (BIP-44) inputs and outputs.
 //!
@@ -11,7 +11,6 @@ use k256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner};
 use sha2::{Digest, Sha256};
 
 use crate::derive::Purpose;
-use crate::electrum::Utxo;
 
 // ── vsize constants ────────────────────────────────────────────────────────
 
@@ -42,37 +41,6 @@ pub fn estimate_vsize(purpose: Purpose, n_inputs: usize, output_script_lens: &[u
 }
 
 // ── Coin selection ─────────────────────────────────────────────────────────
-
-/// Greedy largest-first coin selection.
-///
-/// Returns the selected subset of UTXOs and the change amount (may be 0).
-/// Fails if total value < amount_sats + fee_sats.
-pub fn select_coins(
-    mut utxos: Vec<Utxo>,
-    amount_sats: u64,
-    fee_sats: u64,
-) -> Result<(Vec<Utxo>, u64)> {
-    let target = amount_sats
-        .checked_add(fee_sats)
-        .ok_or_else(|| Error::Chain("amount + fee overflow".into()))?;
-
-    utxos.sort_by_key(|u: &Utxo| std::cmp::Reverse(u.value));
-
-    let mut selected = Vec::new();
-    let mut total = 0u64;
-
-    for utxo in utxos {
-        selected.push(utxo.clone());
-        total = total
-            .checked_add(utxo.value)
-            .ok_or_else(|| Error::Chain("the coins' values overflow".into()))?;
-        if total >= target {
-            return Ok((selected, total - target));
-        }
-    }
-
-    Err(Error::Chain("insufficient funds".into()))
-}
 
 /// Largest-first selection for a send of `amount` from coins holding `values`,
 /// largest first. `fee` gives the fee of a transaction of so many inputs, with
@@ -734,91 +702,9 @@ fn serialize_signed_tx_p2sh_p2wpkh(
     tx
 }
 
-// ── PSBT v0 serialization ──────────────────────────────────────────────────
-//
-// BIP-174 PSBT v0 binary format, minimal subset for signing:
-//   magic: 0x70736274 + 0xff
-//   global: unsigned tx (key 0x00)
-//   per-input: witness utxo (key 0x01), bip32 derivation (omitted for brevity)
-//   per-output: (empty for now)
-//   separator 0x00 at end of each map
-
-/// Build a PSBT v0 binary for a set of segwit-v0 P2WPKH inputs/outputs.
-///
-/// Returns raw PSBT bytes + the BIP-143 sighash for each input (so the caller
-/// can sign without re-parsing).
-pub fn build_psbt(inputs: &[TxInput], outputs: &[TxOutput]) -> Result<Vec<u8>> {
-    let mut psbt = Vec::new();
-
-    // Magic + separator
-    psbt.extend_from_slice(b"psbt");
-    psbt.push(0xff);
-
-    // ── Global map ────────────────────────────────────────────────────────
-    // Key 0x00 = unsigned tx (version 2 segwit, empty scriptSigs, no witnesses)
-    let unsigned_tx = serialize_unsigned_tx(inputs, outputs);
-    // key = varint(1) + 0x00
-    psbt.push(0x01);
-    psbt.push(0x00);
-    // value = varint(len) + bytes
-    write_varint(&mut psbt, unsigned_tx.len() as u64);
-    psbt.extend_from_slice(&unsigned_tx);
-    // map separator
-    psbt.push(0x00);
-
-    // ── Per-input maps ────────────────────────────────────────────────────
-    for inp in inputs {
-        // Key 0x01 = witness UTXO (the output being spent, as a segwit UTXO)
-        // key: varint(1) + 0x01
-        psbt.push(0x01);
-        psbt.push(0x01);
-        // value: 8-byte value + varint-len scriptPubKey
-        let script = p2wpkh_script(&inp.pubkey_hash);
-        let mut utxo_val = Vec::new();
-        utxo_val.extend_from_slice(&inp.value_sats.to_le_bytes());
-        write_varint(&mut utxo_val, script.len() as u64);
-        utxo_val.extend_from_slice(&script);
-        write_varint(&mut psbt, utxo_val.len() as u64);
-        psbt.extend_from_slice(&utxo_val);
-        // separator
-        psbt.push(0x00);
-    }
-
-    // ── Per-output maps (empty — no extra data needed) ────────────────────
-    // Each output map is just a separator byte.
-    psbt.extend(std::iter::repeat_n(0x00u8, outputs.len()));
-
-    Ok(psbt)
-}
-
-/// Serialize the unsigned transaction (no scriptSigs, no witnesses).
-fn serialize_unsigned_tx(inputs: &[TxInput], outputs: &[TxOutput]) -> Vec<u8> {
-    let mut tx = Vec::new();
-    // version
-    tx.extend_from_slice(&2u32.to_le_bytes());
-    // vin count
-    write_varint(&mut tx, inputs.len() as u64);
-    for inp in inputs {
-        tx.extend_from_slice(&inp.outpoint.txid_bytes);
-        tx.extend_from_slice(&inp.outpoint.vout.to_le_bytes());
-        tx.push(0x00); // empty scriptSig (varint 0)
-        tx.extend_from_slice(&inp.sequence.to_le_bytes());
-    }
-    // vout count
-    write_varint(&mut tx, outputs.len() as u64);
-    for out in outputs {
-        tx.extend_from_slice(&out.value_sats.to_le_bytes());
-        write_varint(&mut tx, out.script_pubkey.len() as u64);
-        tx.extend_from_slice(&out.script_pubkey);
-    }
-    // locktime
-    tx.extend_from_slice(&0u32.to_le_bytes());
-    tx
-}
-
 // ── Signing ────────────────────────────────────────────────────────────────
 
-/// Sign all inputs in the PSBT and serialize a final segwit transaction.
+/// Sign all inputs and serialize a final segwit transaction.
 ///
 /// `keys[i]` signs `inputs[i]`. For single-address wallets all keys are the
 /// same; caller constructs the slice accordingly.
@@ -906,46 +792,13 @@ fn serialize_signed_tx(
 mod tests {
     use super::*;
 
-    fn dummy_utxo(value: u64) -> Utxo {
-        crate::electrum::Utxo {
-            tx_hash: "a".repeat(64),
-            tx_pos: 0,
-            height: 800_000,
-            value,
-        }
-    }
-
-    #[test]
-    fn coin_selection_greedy_picks_largest_first() {
-        let utxos = vec![dummy_utxo(10_000), dummy_utxo(50_000), dummy_utxo(5_000)];
-        let (selected, change) = select_coins(utxos, 40_000, 1_000).unwrap();
-        // Largest (50k) alone covers 41k; change = 9k.
-        assert_eq!(selected.len(), 1);
-        assert_eq!(selected[0].value, 50_000);
-        assert_eq!(change, 9_000);
-    }
-
-    #[test]
-    fn coin_selection_insufficient_funds() {
-        let utxos = vec![dummy_utxo(1_000)];
-        let err = select_coins(utxos, 5_000, 500).unwrap_err().to_string();
-        assert!(err.contains("insufficient funds"), "got: {err}");
-    }
-
     #[test]
     fn coins_too_large_to_add_up_are_refused() {
-        let utxos = vec![dummy_utxo(u64::MAX - 1), dummy_utxo(u64::MAX - 1)];
-        let err = select_coins(utxos, u64::MAX, 0).unwrap_err().to_string();
-        assert!(err.contains("overflow"), "got: {err}");
-    }
-
-    #[test]
-    fn coin_selection_multiple_inputs() {
-        let utxos = vec![dummy_utxo(3_000), dummy_utxo(3_000), dummy_utxo(3_000)];
-        let (selected, change) = select_coins(utxos, 7_000, 500).unwrap();
-        assert!(selected.len() >= 3);
-        let total: u64 = selected.iter().map(|u| u.value).sum();
-        assert_eq!(change, total - 7_500);
+        let coins = [u64::MAX - 1, u64::MAX - 1];
+        let why = select_for_send(coins, u64::MAX, 294, |_, _| Ok(0), ChainId::Bitcoin)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("overflow"), "{why}");
     }
 
     #[test]
@@ -1115,32 +968,6 @@ mod tests {
         (pubkey_bytes, pubkey_hash)
     }
 
-    /// Coin selection across 3 UTXOs from 2 different pubkey_hashes selects
-    /// the right greedy subset (largest-first).
-    #[test]
-    fn coin_selection_multi_address_picks_largest_first() {
-        let (pk1, _) = key_and_hash(0x01);
-        let (pk2, _) = key_and_hash(0x02);
-
-        // 3 UTXOs: addr-A owns 60k and 5k, addr-B owns 20k.
-        let utxos = vec![
-            dummy_utxo(60_000), // largest → selected first
-            dummy_utxo(5_000),
-            dummy_utxo(20_000),
-        ];
-
-        // Greedy: 60k covers 50k + 1k fee → only one input needed.
-        let (selected, change) = select_coins(utxos, 50_000, 1_000).unwrap();
-        assert_eq!(selected.len(), 1);
-        assert_eq!(selected[0].value, 60_000);
-        assert_eq!(change, 9_000);
-
-        // The pubkeys are different per-address; both still derive P2WPKH.
-        let h1 = hash160(&pk1);
-        let h2 = hash160(&pk2);
-        assert_ne!(h1, h2, "different keys must produce different hashes");
-    }
-
     /// With rbf=true, every input's sequence must be 0xfffffffd (BIP-125).
     #[test]
     fn rbf_sequence_on_inputs() {
@@ -1218,30 +1045,6 @@ mod tests {
         // Segwit marker/flag present.
         assert_eq!(signed[4], 0x00);
         assert_eq!(signed[5], 0x01);
-    }
-
-    #[test]
-    fn psbt_build_has_magic() {
-        let key_bytes = [3u8; 32];
-        let signing_key = SigningKey::from_bytes((&key_bytes).into()).unwrap();
-        let pubkey = signing_key.verifying_key().to_sec1_point(true);
-        let pubkey_bytes: [u8; 33] = pubkey.as_bytes().try_into().unwrap();
-        let pubkey_hash = hash160(&pubkey_bytes);
-
-        let inp = TxInput {
-            outpoint: Outpoint::from_str(&"cc".repeat(32), 0).unwrap(),
-            sequence: 0xffff_fffe,
-            value_sats: 50_000,
-            pubkey_hash,
-            pubkey: pubkey_bytes,
-        };
-        let out = TxOutput {
-            script_pubkey: p2wpkh_script(&pubkey_hash),
-            value_sats: 49_000,
-        };
-        let psbt = build_psbt(&[inp], &[out]).unwrap();
-        // PSBT magic: "psbt" + 0xff
-        assert_eq!(&psbt[..5], b"psbt\xff");
     }
 
     // ── Legacy P2PKH sighash tests ────────────────────────────────────────────
