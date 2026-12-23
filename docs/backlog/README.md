@@ -11,7 +11,6 @@ deletes its file and its line.
 
 ## Next: 0.8.1
 
-- [A certificate mismatch asks only when no other server connects](cert-mismatch-prompt.md)
 - [A default Electrum server no longer resolves](electrum3-cipig-gone.md) (#19)
 - [The scan-cache key is copied by value and not wiped](scan-cache-key-not-wiped.md)
 

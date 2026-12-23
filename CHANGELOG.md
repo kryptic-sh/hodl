@@ -86,6 +86,11 @@ and this project adheres to
   on quitting and in the log. Only some errors were cut, so a server could fill
   a message or the log, and some kept characters that act on a terminal or
   change what is read.
+- A server showing another certificate than the pinned one is named on the
+  Accounts screen even when another server of the chain connects. Until now that
+  left only a line in the log. If the change is expected, remove the server's
+  line from `known_hosts.toml` and restart; if not, someone may be intercepting
+  the connection.
 
 ## [0.8.0] - 2026-12-23
 

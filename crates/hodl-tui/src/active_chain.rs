@@ -2,7 +2,7 @@
 //! `ChainId` and the user's config (endpoint type + URL + Tor toggle).
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hodl_chain_bitcoin::electrum::{ElectrumClient, Pin, Utxo};
 use hodl_chain_bitcoin::{BitcoinChain, InputHint, NetworkParams as BtcNetworkParams};
@@ -98,7 +98,13 @@ impl ActiveChain {
                     .filter(|ep| matches!(ep, Endpoint::Electrum { .. }))
                     .collect();
                 let electrum = try_endpoints("Electrum", id, &endpoints, cancel, |ep| {
-                    electrum_connect(ep, proxy, known_hosts, data_root, cancel)
+                    electrum_connect(ep, proxy, known_hosts, data_root, cancel).inspect_err(|e| {
+                        // Kept even when another server connects and the
+                        // error is dropped.
+                        if let Error::TofuMismatch { host, .. } = e {
+                            known_hosts.lock().unwrap().note_mismatch(host.as_str());
+                        }
+                    })
                 })?;
                 Ok(ActiveChain::Bitcoin(BitcoinChain::new(params, electrum)))
             }
@@ -471,6 +477,24 @@ fn endpoint_url(endpoint: &Endpoint) -> &str {
     }
 }
 
+/// Keep what a handshake showed: pin a first certificate, and drop the warning
+/// of a server that shows its pinned one again.
+fn record_pin(
+    known_hosts: &Mutex<KnownHosts>,
+    data_root: &Path,
+    host_port: String,
+    pin: Pin,
+) -> Result<()> {
+    match pin {
+        Pin::FirstUse(presented) => pin_first_use(known_hosts, data_root, host_port, presented),
+        Pin::Matched => {
+            let mut known_hosts = known_hosts.lock().unwrap_or_else(PoisonError::into_inner);
+            known_hosts.clear_mismatch(&host_port);
+            Ok(())
+        }
+    }
+}
+
 /// Pin the certificate a first connection was shown. If another one is pinned
 /// for the server by now, the connection must not be used.
 fn pin_first_use(
@@ -544,9 +568,7 @@ pub fn electrum_connect(
                 .get(&host_port)
                 .map(str::to_owned);
             let (client, pin) = ElectrumClient::connect_tls_via_socks5(host, port, p, pinned)?;
-            if let Pin::FirstUse(fp) = pin {
-                pin_first_use(known_hosts, data_root, host_port, fp)?;
-            }
+            record_pin(known_hosts, data_root, host_port, pin)?;
             client
         }
         (true, None) => {
@@ -557,9 +579,7 @@ pub fn electrum_connect(
                 .get(&host_port)
                 .map(str::to_owned);
             let (client, pin) = ElectrumClient::connect_tls(host, port, pinned)?;
-            if let Pin::FirstUse(fp) = pin {
-                pin_first_use(known_hosts, data_root, host_port, fp)?;
-            }
+            record_pin(known_hosts, data_root, host_port, pin)?;
             client
         }
         (false, Some(p)) => ElectrumClient::connect_tcp_via_socks5(host, port, p)?,
@@ -587,6 +607,7 @@ mod tests {
     use super::*;
     use hodl_config::{ChainConfig, Config, Endpoint, KnownHosts, LockConfig, TorConfig};
     use std::collections::HashMap;
+    use std::io::{BufRead, Write};
 
     fn config_with_endpoint(chain: ChainId, endpoint: Endpoint) -> Config {
         let mut chains = HashMap::new();
@@ -665,6 +686,118 @@ mod tests {
             matches!(result, Ok(ActiveChain::Ethereum(_, _))),
             "expected Ok(Ethereum)"
         );
+    }
+
+    /// A plain Electrum server for any number of connections, answering the
+    /// handshake of each, and its port.
+    fn good_electrum_server() -> u16 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for tcp in listener.incoming() {
+                let mut tcp = tcp.unwrap();
+                let mut request = String::new();
+                std::io::BufReader::new(&tcp)
+                    .read_line(&mut request)
+                    .unwrap();
+                tcp.write_all(b"{\"id\":1,\"result\":[\"good\",\"1.4\"]}\n")
+                    .unwrap();
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_mismatch_is_shown_when_another_server_connects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cert = include_bytes!("../../hodl-chain-bitcoin/testdata/test-only-a-v3.cert.pem");
+        let key = include_bytes!("../../hodl-chain-bitcoin/testdata/test-only-a.key.pem");
+        let renewed = format!(
+            "127.0.0.1:{}",
+            tls_server::serve(cert, key, &rustls::version::TLS13)
+        );
+        let good = format!("tcp://127.0.0.1:{}", good_electrum_server());
+        let mut config = config_with_endpoint(
+            ChainId::Bitcoin,
+            Endpoint::Electrum {
+                url: format!("ssl://{renewed}"),
+                tls: true,
+            },
+        );
+        let chain = config.chains.get_mut(&ChainId::Bitcoin).unwrap();
+        chain.endpoints.push(Endpoint::Electrum {
+            url: good,
+            tls: false,
+        });
+        let known_hosts = empty_known_hosts();
+        known_hosts.lock().unwrap().insert(renewed.as_str(), "aa");
+
+        // The order of the servers is random: connect until the one with
+        // another certificate has been tried.
+        for _ in 0..64 {
+            let cancel = Cancel::default();
+            let connected = ActiveChain::from_chain_id(
+                ChainId::Bitcoin,
+                &config,
+                &known_hosts,
+                tmp.path(),
+                &cancel,
+            );
+            assert!(connected.is_ok(), "the good server connects");
+            if known_hosts.lock().unwrap().mismatched().count() > 0 {
+                break;
+            }
+        }
+
+        let mut state = crate::account::AccountState::new(
+            tmp.path().to_path_buf(),
+            config,
+            Arc::clone(&known_hosts),
+        );
+        let backend = ratatui::backend::TestBackend::new(200, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                crate::account::draw(f, area, &mut state);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let shown: String = buffer.content().iter().map(|c| c.symbol()).collect();
+        let warning = format!("Certificate changed, so not used: {renewed}");
+        assert!(shown.contains(&warning), "{shown}");
+    }
+
+    #[test]
+    fn a_server_that_shows_its_pinned_certificate_again_is_not_warned_of() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = include_bytes!("../../hodl-chain-bitcoin/testdata/test-only-a.key.pem");
+        // A first server, to learn the fingerprint of the test certificate.
+        let (first, known_hosts, _) = connect_to_test_server(key, None, tmp.path());
+        let pinned = known_hosts.lock().unwrap().get(&first).unwrap().to_owned();
+
+        let cert = include_bytes!("../../hodl-chain-bitcoin/testdata/test-only-a-v3.cert.pem");
+        let port = tls_server::serve(cert, key, &rustls::version::TLS13);
+        let host_port = format!("127.0.0.1:{port}");
+        let known_hosts = empty_known_hosts();
+        {
+            let mut held = known_hosts.lock().unwrap();
+            held.insert(host_port.as_str(), pinned);
+            held.note_mismatch(host_port.as_str());
+        }
+        let endpoint = Endpoint::Electrum {
+            url: format!("ssl://{host_port}"),
+            tls: true,
+        };
+        // The server says nothing after the handshake, so the connect fails.
+        let _ = electrum_connect(
+            &endpoint,
+            None,
+            &known_hosts,
+            tmp.path(),
+            &Cancel::default(),
+        );
+        assert_eq!(known_hosts.lock().unwrap().mismatched().count(), 0);
     }
 
     #[test]

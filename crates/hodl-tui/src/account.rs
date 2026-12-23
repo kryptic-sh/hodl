@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -842,6 +842,32 @@ fn single_address_scan(
 
 // ── Rendering ─────────────────────────────────────────────────────────────
 
+/// As many rows as `text` takes at `width`, with one more per line for what
+/// wrapping at word ends costs.
+fn wrapped_rows(text: &str, width: usize) -> u16 {
+    let rows = text
+        .lines()
+        .map(|line| line.chars().count().div_ceil(width) + 1)
+        .sum::<usize>();
+    u16::try_from(rows).unwrap_or(u16::MAX)
+}
+
+/// Names the servers found showing another certificate than their pinned one.
+/// The prompt opens only when no server of the chain connects, so this is what
+/// tells the user of one that another server covered for.
+fn mismatch_warning(known_hosts: &Mutex<KnownHosts>) -> String {
+    let known_hosts = known_hosts.lock().unwrap_or_else(PoisonError::into_inner);
+    let hosts: Vec<&str> = known_hosts.mismatched().collect();
+    if hosts.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Certificate changed, so not used: {}. If expected, remove the line from \
+         known_hosts.toml and restart; if not, someone may be intercepting.",
+        hosts.join(", ")
+    )
+}
+
 /// Human-readable purpose label for the card title.
 fn purpose_label(chain: ChainId) -> &'static str {
     match chain {
@@ -865,22 +891,20 @@ pub fn draw(f: &mut Frame, area: Rect, state: &mut AccountState) {
 
     // Split outer inner into top padding, card area, messages, status + hint.
     let flash_rows = if state.flash.is_some() { 4 } else { 0 };
-    // As many rows as the text takes, with one more per line for what wrapping
-    // at word ends costs.
     let width = usize::from(outer_inner.width.max(1));
-    let notice_rows = state.broadcast_notice.as_ref().map_or(0, |notice| {
-        notice
-            .lines()
-            .map(|line| line.chars().count().div_ceil(width) + 1)
-            .sum::<usize>()
-    });
-    let notice_rows = u16::try_from(notice_rows)
-        .unwrap_or(u16::MAX)
-        .min(outer_inner.height.saturating_sub(flash_rows + 3));
+    let spare = outer_inner.height.saturating_sub(flash_rows + 3);
+    // The notice gets its rows first: once drawn it can be dismissed, so
+    // nothing may push what it says of a send off the screen.
+    let notice = state.broadcast_notice.as_deref().unwrap_or_default();
+    let notice_rows = wrapped_rows(notice, width).min(spare);
+    let notice_fits = wrapped_rows(notice, width) <= notice_rows;
+    let warning = mismatch_warning(&state.known_hosts);
+    let warning_rows = wrapped_rows(&warning, width).min(spare - notice_rows);
     let outer_chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(1), // card + padding
+            Constraint::Length(warning_rows),
             Constraint::Length(notice_rows),
             Constraint::Length(flash_rows),
             Constraint::Length(1), // status line
@@ -1024,21 +1048,28 @@ pub fn draw(f: &mut Frame, area: Rect, state: &mut AccountState) {
     let body_para = Paragraph::new(body_lines);
     f.render_widget(body_para, card_inner);
 
+    let warning = Paragraph::new(warning)
+        .style(Style::default().fg(Color::Red))
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true });
+    f.render_widget(warning, outer_chunks[1]);
+
     if let Some(msg) = &state.broadcast_notice {
         let notice = Paragraph::new(msg.as_str())
             .style(Style::default().fg(Color::Yellow))
             .alignment(Alignment::Center)
             .wrap(Wrap { trim: true });
-        f.render_widget(notice, outer_chunks[1]);
+        f.render_widget(notice, outer_chunks[2]);
     }
-    state.drawn_notice.clone_from(&state.broadcast_notice);
+    // One cut short has not been read, so it is not to be dismissed.
+    state.drawn_notice = state.broadcast_notice.clone().filter(|_| notice_fits);
 
     if let Some(msg) = &state.flash {
         let flash = Paragraph::new(msg.as_str())
             .style(Style::default().fg(Color::Yellow))
             .alignment(Alignment::Center)
             .wrap(Wrap { trim: true });
-        f.render_widget(flash, outer_chunks[2]);
+        f.render_widget(flash, outer_chunks[3]);
     }
 
     // Status line.
@@ -1076,7 +1107,7 @@ pub fn draw(f: &mut Frame, area: Rect, state: &mut AccountState) {
         Style::default().fg(status_color),
     )))
     .alignment(Alignment::Center);
-    f.render_widget(status, outer_chunks[3]);
+    f.render_widget(status, outer_chunks[4]);
 
     // Hint bar.
     let hint = Paragraph::new(Line::from(Span::styled(
@@ -1084,7 +1115,7 @@ pub fn draw(f: &mut Frame, area: Rect, state: &mut AccountState) {
         Style::default().fg(Color::DarkGray),
     )))
     .alignment(Alignment::Center);
-    f.render_widget(hint, outer_chunks[4]);
+    f.render_widget(hint, outer_chunks[5]);
 
     // Picker overlay drawn on top.
     if state.picker.is_some() {
@@ -1267,6 +1298,45 @@ mod tests {
             "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
         );
         assert_eq!(path, "m/84'/0'/0'/0/0");
+    }
+
+    #[test]
+    fn a_notice_with_no_room_is_not_taken_as_drawn() {
+        let mut state = make_state();
+        state.broadcast_notice = Some("Bitcoin transaction may have been sent".into());
+        // Inside the borders, three rows: none to spare for the notice.
+        let backend = ratatui::backend::TestBackend::new(80, 5);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, f.area(), &mut state)).unwrap();
+        assert_eq!(state.drawn_notice, None);
+    }
+
+    #[test]
+    fn a_notice_is_not_pushed_off_by_the_certificate_warning() {
+        let mut state = make_state();
+        for n in 1..=5 {
+            let host = format!("electrum{n}.example.org:50002");
+            state.known_hosts.lock().unwrap().note_mismatch(host);
+        }
+        let notice = format!(
+            "Bitcoin transaction {} may have been sent. Broadcast failed: network error: \
+             no reply within 30 s END",
+            "a".repeat(64)
+        );
+        state.broadcast_notice = Some(notice);
+        // The second has not room for both in full.
+        for (height, room_for_all) in [(24, true), (10, false)] {
+            let backend = ratatui::backend::TestBackend::new(80, height);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal.draw(|f| draw(f, f.area(), &mut state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let shown: String = buffer.content().iter().map(|c| c.symbol()).collect();
+            assert!(shown.contains("END"), "{shown}");
+            assert!(shown.contains("Certificate changed"), "{shown}");
+            if room_for_all {
+                assert!(shown.contains("electrum5.example.org"), "{shown}");
+            }
+        }
     }
 
     /// The fake server cancels the scan while it answers the handshake: the

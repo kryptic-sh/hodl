@@ -7,7 +7,7 @@
 //! No file is written until the first `save()` call — in keeping with the
 //! project-wide policy of never auto-creating default config files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -25,6 +25,10 @@ pub struct KnownHosts {
     /// `host:port` → lowercase hex SHA-256 of the leaf cert DER bytes.
     #[serde(default)]
     pub entries: BTreeMap<String, String>,
+    /// Servers that showed another certificate than their pinned one since
+    /// hodl started. Not saved.
+    #[serde(skip)]
+    mismatched: BTreeSet<String>,
 }
 
 impl KnownHosts {
@@ -70,6 +74,9 @@ impl KnownHosts {
             _ => fingerprint.to_string(),
         };
         self.insert(host_port, standing.as_str());
+        if replace {
+            self.clear_mismatch(host_port);
+        }
         // Held until the save, so another hodl cannot pin between the two.
         let _lock = lock(data_root)
             .inspect_err(|e| tracing::warn!("saving known_hosts without the lock: {e}"))
@@ -83,6 +90,21 @@ impl KnownHosts {
             }
         }
         Ok(())
+    }
+
+    /// Record that `host_port` showed another certificate than its pinned one.
+    pub fn note_mismatch(&mut self, host_port: impl Into<String>) {
+        self.mismatched.insert(host_port.into());
+    }
+
+    /// Drop the record of `host_port`: its pin and its certificate agree again.
+    pub fn clear_mismatch(&mut self, host_port: &str) {
+        self.mismatched.remove(host_port);
+    }
+
+    /// The servers so recorded, for a screen to warn of.
+    pub fn mismatched(&self) -> impl Iterator<Item = &str> {
+        self.mismatched.iter().map(String::as_str)
     }
 
     /// Default path: `<data_root>/known_hosts.toml`.
@@ -181,6 +203,17 @@ mod tests {
         assert_eq!(saved.get("a:1"), Some("aa"));
         assert_eq!(saved.get("b:1"), Some("new"));
         assert_eq!(saved.get("c:1"), Some("cc"));
+    }
+
+    #[test]
+    fn a_mismatch_is_kept_until_the_new_certificate_is_trusted() {
+        let tmp = TempDir::new().unwrap();
+        let mut held = KnownHosts::default();
+        held.note_mismatch("a:1");
+        held.pin(tmp.path(), "a:1", "aa", false).unwrap();
+        assert_eq!(held.mismatched().collect::<Vec<_>>(), ["a:1"]);
+        held.pin(tmp.path(), "a:1", "new", true).unwrap();
+        assert_eq!(held.mismatched().count(), 0);
     }
 
     #[test]
