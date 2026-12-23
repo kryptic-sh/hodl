@@ -180,8 +180,8 @@ fn make_restore_form() -> Form {
 
 enum Phase {
     Form,
-    /// Mnemonic confirmation gate (create-only). Text = generated phrase.
-    Confirm(String),
+    /// Mnemonic confirmation gate (create-only), with the generated phrase.
+    Confirm(Zeroizing<String>),
 }
 
 pub struct OnboardingState {
@@ -356,7 +356,7 @@ impl OnboardingState {
         let wc = self.word_count();
         match mnemonic::generate(wc) {
             Ok(m) => {
-                self.phase = Phase::Confirm(m.to_string());
+                self.phase = Phase::Confirm(mnemonic::phrase(&m));
                 self.message = Some((
                     "WRITE THIS DOWN — then press Enter to continue".into(),
                     false,
@@ -577,12 +577,11 @@ where
                 match &state.phase {
                     Phase::Confirm(_) => {
                         if k.code == KeyCode::Enter {
-                            // Take the phrase out of Phase::Confirm.
-                            let phrase = match &state.phase {
-                                Phase::Confirm(p) => p.clone(),
-                                _ => unreachable!(),
-                            };
-                            if let Some(o) = state.finalize_create(&phrase) {
+                            // Moved out, not copied, and wiped as this ends.
+                            if let Phase::Confirm(phrase) =
+                                std::mem::replace(&mut state.phase, Phase::Form)
+                                && let Some(o) = state.finalize_create(&phrase)
+                            {
                                 return Ok(o);
                             }
                         } else if k.code == KeyCode::Esc {
@@ -640,22 +639,9 @@ fn draw(f: &mut ratatui::Frame, state: &mut OnboardingState) {
         draw_hidden(f, area);
         return;
     }
-    match &state.phase.clone_phrase() {
-        Some(phrase) => draw_confirm(f, area, phrase, &state.message),
-        None => draw_form_phase(f, area, state),
-    }
-}
-
-trait ClonePhrase {
-    fn clone_phrase(&self) -> Option<String>;
-}
-
-impl ClonePhrase for Phase {
-    fn clone_phrase(&self) -> Option<String> {
-        match self {
-            Phase::Confirm(p) => Some(p.clone()),
-            Phase::Form => None,
-        }
+    match &state.phase {
+        Phase::Confirm(phrase) => draw_confirm(f, area, phrase, &state.message),
+        Phase::Form => draw_form_phase(f, area, state),
     }
 }
 
@@ -747,13 +733,19 @@ fn draw_confirm(
     ];
 
     // Display 4 words per line.
+    let style = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
     for chunk in words.chunks(4) {
-        lines.push(Line::from(Span::styled(
-            chunk.join("  "),
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        )));
+        // Borrowed from the phrase: a joined line would be a copy of it.
+        let mut spans = Vec::with_capacity(2 * chunk.len());
+        for (i, word) in chunk.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled("  ", style));
+            }
+            spans.push(Span::styled(*word, style));
+        }
+        lines.push(Line::from(spans));
     }
 
     lines.push(Line::from(""));

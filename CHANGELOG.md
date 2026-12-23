@@ -140,6 +140,9 @@ and this project adheres to
   the connection.
 - hodl wipes its own copies of a typed vault password, BIP-39 passphrase and
   recovery words once it has used them. Some were freed as they were.
+- The recovery words of a new wallet were copied each time the screen showing
+  them was drawn, and no copy was wiped. Drawing that screen no longer copies
+  them, and hodl's own copy is wiped when you leave it.
 
 ## [0.8.0] - 2026-12-23
 

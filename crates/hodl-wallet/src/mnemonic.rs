@@ -3,8 +3,10 @@
 //! Wraps the `bip39` crate. Accepts only 12-word (128-bit entropy) and
 //! 24-word (256-bit entropy) mnemonics — other lengths are rejected on input.
 
+use std::fmt::Write as _;
+
 use bip39::{Language, Mnemonic};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::{Result, WalletError};
 
@@ -32,6 +34,11 @@ impl WordCount {
     }
 }
 
+/// The letters of the longest word on the English list.
+const LONGEST_WORD: usize = 8;
+/// Room for any phrase: 24 of the longest words and the spaces between them.
+const PHRASE_MAX_BYTES: usize = 24 * LONGEST_WORD + 23;
+
 /// Plaintext seed bytes (64 bytes per BIP-39).
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct Seed(pub [u8; 64]);
@@ -50,13 +57,20 @@ impl std::fmt::Debug for Seed {
 
 /// Generate a fresh mnemonic of the requested length using OS RNG.
 pub fn generate(words: WordCount) -> Result<Mnemonic> {
-    let mut entropy = vec![0u8; words.entropy_bytes()];
+    let mut entropy = Zeroizing::new(vec![0u8; words.entropy_bytes()]);
     use rand::Rng;
     rand::rng().fill_bytes(&mut entropy);
-    let m = Mnemonic::from_entropy_in(Language::English, &entropy)
-        .map_err(|e| WalletError::Mnemonic(e.to_string()))?;
-    entropy.zeroize();
-    Ok(m)
+    Mnemonic::from_entropy_in(Language::English, &entropy)
+        .map_err(|e| WalletError::Mnemonic(e.to_string()))
+}
+
+/// The words of `mnemonic`, in a buffer that is wiped on drop.
+pub fn phrase(mnemonic: &Mnemonic) -> Zeroizing<String> {
+    // Sized at once: growing it would leave copies behind.
+    let mut phrase = Zeroizing::new(String::with_capacity(PHRASE_MAX_BYTES));
+    // Writing to a String cannot fail.
+    let _ = write!(phrase, "{mnemonic}");
+    phrase
 }
 
 /// Parse and validate a mnemonic phrase (English wordlist, 12 or 24 words).
@@ -150,6 +164,21 @@ mod tests {
     fn rejects_bad_checksum() {
         let bad = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon";
         assert!(parse(bad).is_err());
+    }
+
+    /// A buffer that had to grow would have left copies of the words behind.
+    #[test]
+    fn a_phrase_is_written_into_one_buffer() {
+        fn wipes<T: ZeroizeOnDrop>(_: &T) {}
+        let longest = Language::English.word_list().iter().map(|w| w.len()).max();
+        assert_eq!(longest, Some(LONGEST_WORD));
+        for words in [WordCount::Twelve, WordCount::TwentyFour] {
+            let m = generate(words).unwrap();
+            let text = phrase(&m);
+            wipes(&text);
+            assert_eq!(*text, m.to_string());
+            assert_eq!(text.capacity(), PHRASE_MAX_BYTES);
+        }
     }
 
     #[test]
