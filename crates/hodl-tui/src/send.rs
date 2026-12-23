@@ -840,6 +840,11 @@ fn try_build_once(
     };
 
     send_params.fee = fee_rate;
+    // A node is asked about the sender: the account's own first address.
+    send_params.from = match active.derive(seed, account, 0) {
+        Ok(address) => address,
+        Err(e) => return send_classify(chain, "derive", e),
+    };
 
     debug!("build_send for account {account} on {chain:?}");
     match active.build_send(seed, account, &send_params, SendOpts { rbf, gap_limit }) {
@@ -1919,10 +1924,11 @@ mod tests {
         assert!(worker.check().is_err());
     }
 
-    /// A JSON-RPC node that answers its requests with `replies` in turn, the
-    /// last one from then on, and the first only once released. It reports each
-    /// request it has read.
-    fn fake_node(replies: &'static [&'static str]) -> (String, Receiver<()>, mpsc::Sender<()>) {
+    /// A JSON-RPC node that answers each request with what `answer` makes of
+    /// its body, the first only once released. It hands on each body.
+    fn fake_node(
+        mut answer: impl FnMut(&str) -> String + Send + 'static,
+    ) -> (String, Receiver<String>, mpsc::Sender<()>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1931,7 +1937,7 @@ mod tests {
         let (release, released) = mpsc::channel::<()>();
         std::thread::spawn(move || {
             let mut released = Some(released);
-            for (n, stream) in listener.incoming().enumerate() {
+            for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let mut request = BufReader::new(stream.try_clone().unwrap());
                 let mut length = 0;
@@ -1946,12 +1952,14 @@ mod tests {
                         length = value.trim().parse().unwrap();
                     }
                 }
-                request.read_exact(&mut vec![0; length]).unwrap();
-                let _ = seen_tx.send(());
+                let mut body = vec![0; length];
+                request.read_exact(&mut body).unwrap();
+                let body = String::from_utf8(body).unwrap();
+                let reply = answer(&body);
+                let _ = seen_tx.send(body);
                 if let Some(released) = released.take() {
                     let _ = released.recv();
                 }
-                let reply = replies[n.min(replies.len() - 1)];
                 write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
@@ -1963,16 +1971,92 @@ mod tests {
         (url, seen, release)
     }
 
-    fn ethereum_payload(url: String, data_root: &std::path::Path) -> BroadcastPayload {
-        let chain = ChainId::Ethereum;
+    /// Answers each request with the next of `replies`, the last one from then
+    /// on.
+    fn in_turn(replies: &'static [&'static str]) -> impl FnMut(&str) -> String + Send + 'static {
+        let mut next = 0;
+        move |_| {
+            let reply = replies[next.min(replies.len() - 1)];
+            next += 1;
+            reply.to_string()
+        }
+    }
+
+    /// A node of an account holding one coin, at a gas price of one gwei.
+    fn ethereum_node(request: &str) -> String {
+        let method = |name| request.contains(name);
+        let result = if method("eth_gasPrice") || method("eth_maxPriorityFeePerGas") {
+            "0x3b9aca00"
+        } else if method("eth_getTransactionCount") {
+            "0x0"
+        } else if method("eth_estimateGas") {
+            "0x5208"
+        } else {
+            panic!("unexpected {request}")
+        };
+        format!(r#"{{"jsonrpc":"2.0","id":1,"result":"{result}"}}"#)
+    }
+
+    fn ethereum_config(url: String) -> Config {
         let mut config = Config::default();
         config.chains.insert(
-            chain,
+            ChainId::Ethereum,
             hodl_config::ChainConfig {
                 endpoints: vec![hodl_config::Endpoint::JsonRpc { url }],
                 ..Default::default()
             },
         );
+        config
+    }
+
+    /// The BIP-39 seed of the "abandon … about" mnemonic, whose first Ethereum
+    /// address is widely published.
+    fn abandon_seed() -> [u8; 64] {
+        let hex = "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1\
+                   9a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4";
+        std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+    }
+
+    #[test]
+    fn an_ethereum_send_asks_about_the_accounts_own_address() {
+        let chain = ChainId::Ethereum;
+        let (url, seen, release) = fake_node(ethereum_node);
+        drop(release);
+        let data_root = tempfile::tempdir().unwrap();
+        let send_params = hodl_core::SendParams {
+            from: Address::new(String::new(), chain),
+            to: Address::new("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed", chain),
+            amount: Amount::from_atoms(1, chain),
+            fee: FeeRate::SatsPerVbyte { sats: 1, chain },
+        };
+        let attempt = try_build_once(
+            chain,
+            &ethereum_config(url),
+            &abandon_seed(),
+            0,
+            send_params,
+            6,
+            None,
+            false,
+            1,
+            &Arc::new(Mutex::new(KnownHosts::default())),
+            data_root.path(),
+            &Cancel::default(),
+        );
+        assert!(matches!(attempt, SendAttempt::Done(_)), "not built");
+        let asked: Vec<String> = seen.try_iter().collect();
+        for method in ["eth_getTransactionCount", "eth_estimateGas"] {
+            let request = asked.iter().find(|r| r.contains(method)).expect(method);
+            assert!(
+                request.contains("0x9858EfFD232B4033E47d90003D41EC34EcaEda94"),
+                "{request}"
+            );
+        }
+    }
+
+    fn ethereum_payload(url: String, data_root: &std::path::Path) -> BroadcastPayload {
+        let chain = ChainId::Ethereum;
+        let config = ethereum_config(url);
         let unsigned = format!(
             r#"{{"chain_id":1,"nonce":0,"max_priority_fee_per_gas":1,"max_fee_per_gas":1,"gas_limit":21000,"to":{:?},"value_wei":1,"data":[],"access_list":[]}}"#,
             [0u8; 20]
@@ -2007,7 +2091,7 @@ mod tests {
     fn broadcasting(
         replies: &'static [&'static str],
     ) -> (SendState, mpsc::Sender<()>, tempfile::TempDir) {
-        let (url, seen, release) = fake_node(replies);
+        let (url, seen, release) = fake_node(in_turn(replies));
         let data_root = tempfile::tempdir().unwrap();
         let mut state = SendState::new_with_book(ChainId::Ethereum, 1, make_book());
         let (tx, rx) = mpsc::channel();

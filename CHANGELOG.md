@@ -26,6 +26,11 @@ and this project adheres to
   typed rate was dropped without a word. It is no longer offered on Ethereum and
   BNB Smart Chain, where a sat/vB rate means nothing, and a rate typed while
   another tier is chosen is refused.
+- Sends on Ethereum and BNB Smart Chain no longer fail before signing, and a
+  signature that the network would have rejected now and then is encoded as it
+  should be. The most a send may pay per gas is twice the node's gas price plus
+  the tip, so that a rise in the price does not leave it waiting. Sends are from
+  the first account, and have not been tried on a live network yet.
 
 ## [0.8.0] - 2026-12-23
 

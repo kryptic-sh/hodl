@@ -164,8 +164,9 @@ impl Chain for EthereumChain {
     fn estimate_fee(&self, _target_blocks: u32) -> Result<FeeRate> {
         let base = self.rpc.eth_gas_price()?;
         let tip = self.rpc.eth_max_priority_fee_per_gas()?;
-        // max_fee = base + tip (simple heuristic; node may include further headroom).
-        let max_fee = base.saturating_add(tip);
+        // Room for the base fee to rise while the send waits to be mined. What
+        // is not needed is not paid.
+        let max_fee = base.saturating_mul(2).saturating_add(tip);
         Ok(FeeRate::Gwei {
             max_fee,
             max_priority: tip,
@@ -290,6 +291,32 @@ mod tests {
             amount: Amount::from_atoms(1, chain_id),
             fee,
         })
+    }
+
+    #[test]
+    fn the_max_fee_leaves_room_for_the_gas_price_to_double() {
+        struct Quotes;
+        impl JsonRpcTransport for Quotes {
+            fn call(&self, body: &str) -> Result<String> {
+                let price = if body.contains("eth_maxPriorityFeePerGas") {
+                    "0x2"
+                } else {
+                    "0x7"
+                };
+                Ok(serde_json::json!({ "id": 1, "result": price }).to_string())
+            }
+        }
+        let rpc = EthRpcClient::with_transport(Arc::new(Quotes));
+        let quoted = EthereumChain::new(NetworkParams::ETHEREUM_MAINNET, rpc).estimate_fee(6);
+        let FeeRate::Gwei {
+            max_fee,
+            max_priority,
+            ..
+        } = quoted.unwrap()
+        else {
+            panic!("not a fee per gas");
+        };
+        assert_eq!((max_fee, max_priority), (2 * 7 + 2, 2));
     }
 
     #[test]

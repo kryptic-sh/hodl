@@ -12,9 +12,10 @@ Light crypto wallet for the terminal.
 
 Working multi-chain wallet. Balance and receive work on every listed chain but
 Monero, which shows a receive address only. Sending works on Bitcoin, Litecoin,
-Dogecoin and Bitcoin Cash, and not yet on Navio, Ethereum, BNB Smart Chain or
-Monero: see the [changelog](CHANGELOG.md)'s Known limitations. Roadmap tracked
-in [GitHub issues](https://github.com/kryptic-sh/hodl/issues).
+Dogecoin and Bitcoin Cash. Ethereum and BNB Smart Chain send from the first
+account only, and no send there has been tried on a live network yet. Navio and
+Monero do not send: see the [changelog](CHANGELOG.md). Roadmap tracked in
+[GitHub issues](https://github.com/kryptic-sh/hodl/issues).
 
 ## Goals
 

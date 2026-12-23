@@ -7,8 +7,7 @@
 With 18 decimals the result is not what was typed: 1.1 becomes
 1100000000000000128 wei (computed with the same IEEE double arithmetic, not run
 in hodl). The "greater than zero" checks (`validate_amount`, `start_build`) run
-on the `f64` too: 0.000000001 BTC passes, rounds to 0 satoshis and builds a
-zero-value output.
+on the `f64` too: 0.000000001 passes and rounds to nothing. The Bitcoin family
+then refuses it as too small to relay; Ethereum and BSC build a send of 0 wei.
 
-To do: parse the decimal string into an integer. No ETH send gets far enough to
-sign it until [the sender fix](eth-bsc-sends-fail.md).
+To do: parse the decimal string into an integer.
