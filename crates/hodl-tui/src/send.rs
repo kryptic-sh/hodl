@@ -4,7 +4,9 @@
 //!   0 = recipient (address TextFieldEditor + per-chain validator)
 //!   1 = amount (TextFieldEditor + validator)
 //!   2 = fee tier SelectField (Slow / Normal / Fast / Custom)
-//!   3 = custom sat/vB (TextFieldEditor; Bitcoin only, ignored for EVM)
+//!   3 = custom sat/vB (TextFieldEditor; Bitcoin family only, as is the Custom
+//!       tier: the other chains' forms have neither, and the fields below move
+//!       up one)
 //!   4 = RBF checkbox (BIP-125; Bitcoin only, ignored for non-BTC)
 //!   5 = "Sign & broadcast" SubmitField
 //!
@@ -63,15 +65,54 @@ use crate::tofu_overlay::{TofuAction, TofuOverlay, trust_new};
 const FIELD_RECIPIENT: usize = 0;
 const FIELD_AMOUNT: usize = 1;
 const FIELD_FEE_TIER: usize = 2;
+/// Only where [`takes_custom_fee`]; elsewhere another field stands here.
 const FIELD_CUSTOM_FEE: usize = 3;
-const FIELD_RBF: usize = 4;
 
 const FEE_TIERS: &[&str] = &[
     "Slow (12 blocks)",
     "Normal (6 blocks)",
     "Fast (2 blocks)",
+    // Last, as it is left out where no sat/vB rate applies.
     "Custom",
 ];
+
+/// Whether a send on `chain` can be given a fee rate in sat/vB.
+fn takes_custom_fee(chain: ChainId) -> bool {
+    use ChainId::*;
+    match chain {
+        Bitcoin | BitcoinTestnet | Litecoin | Dogecoin | BitcoinCash | Navio => true,
+        Ethereum | BscMainnet | Monero => false,
+    }
+}
+
+/// The sat/vB rate typed for a send, `None` for one of the estimated tiers. A
+/// rate that would not be used is refused rather than dropped.
+fn custom_fee(chain: ChainId, tier: &str, typed: &str) -> std::result::Result<Option<u64>, String> {
+    let custom = tier.starts_with("Custom");
+    if !takes_custom_fee(chain) {
+        return if custom || !typed.is_empty() {
+            Err(format!(
+                "a custom fee cannot be set on {}",
+                chain.display_name()
+            ))
+        } else {
+            Ok(None)
+        };
+    }
+    if !custom {
+        return if typed.is_empty() {
+            Ok(None)
+        } else {
+            Err("a custom fee is typed but the fee tier is not Custom: \
+                 choose Custom or empty the field"
+                .into())
+        };
+    }
+    match typed.parse::<u64>() {
+        Ok(v) if v > 0 => Ok(Some(v)),
+        _ => Err("invalid custom fee rate".into()),
+    }
+}
 
 /// Action emitted by the send screen.
 #[derive(Debug)]
@@ -447,10 +488,10 @@ impl SendState {
     }
 
     fn rbf_checked(&self) -> bool {
-        match self.form.fields.get(FIELD_RBF) {
-            Some(Field::Checkbox(c)) => c.value,
-            _ => false,
-        }
+        self.form
+            .fields
+            .iter()
+            .any(|f| matches!(f, Field::Checkbox(c) if c.value))
     }
 
     /// `true` while a background operation is in flight.
@@ -631,19 +672,14 @@ impl SendState {
             return;
         }
 
-        let is_custom = matches!(self.chain, ChainId::Bitcoin | ChainId::BitcoinTestnet)
-            && self.selected_tier().unwrap_or("").starts_with("Custom");
-        let custom_fee_sats = if is_custom {
-            let s = self.field_text(FIELD_CUSTOM_FEE);
-            match s.parse::<u64>() {
-                Ok(v) if v > 0 => Some(v),
-                _ => {
-                    self.phase = Phase::Error("invalid custom fee rate".into());
-                    return;
-                }
+        let typed = self.field_text(FIELD_CUSTOM_FEE);
+        let tier = self.selected_tier().unwrap_or_default();
+        let custom_fee_sats = match custom_fee(self.chain, tier, &typed) {
+            Ok(fee) => fee,
+            Err(e) => {
+                self.phase = Phase::Error(e);
+                return;
             }
-        } else {
-            None
         };
 
         let chain = self.chain;
@@ -1027,25 +1063,33 @@ fn make_send_form(chain: ChainId, balance_atoms: u64) -> Form {
     );
     amount_field.validator = Some(mk_validator(validate_amount));
 
-    let mut custom_fee_field =
-        TextFieldEditor::with_meta(FieldMeta::new("custom fee (sat/vB)").placeholder("10"), 1);
-    custom_fee_field.validator = Some(mk_validator(validate_custom_fee));
+    let custom = takes_custom_fee(chain);
+    let tiers = if custom {
+        FEE_TIERS
+    } else {
+        &FEE_TIERS[..FEE_TIERS.len() - 1]
+    };
 
-    Form::new()
+    let mut form = Form::new()
         .with_title(format!("Send {}", chain.display_name()))
         .with_field(Field::SingleLineText(recipient_field))
         .with_field(Field::SingleLineText(amount_field))
         .with_field(Field::Select(SelectField::new(
             FieldMeta::new("fee tier"),
-            FEE_TIERS.iter().map(|s| s.to_string()).collect(),
-        )))
-        .with_field(Field::SingleLineText(custom_fee_field))
-        .with_field(Field::Checkbox(CheckboxField::new(FieldMeta::new(
-            "RBF (replace-by-fee)",
-        ))))
-        .with_field(Field::Submit(SubmitField::new(FieldMeta::new(
-            "Sign & broadcast",
-        ))))
+            tiers.iter().map(|s| s.to_string()).collect(),
+        )));
+    if custom {
+        let mut field =
+            TextFieldEditor::with_meta(FieldMeta::new("custom fee (sat/vB)").placeholder("10"), 1);
+        field.validator = Some(mk_validator(validate_custom_fee));
+        form = form.with_field(Field::SingleLineText(field));
+    }
+    form.with_field(Field::Checkbox(CheckboxField::new(FieldMeta::new(
+        "RBF (replace-by-fee)",
+    ))))
+    .with_field(Field::Submit(SubmitField::new(FieldMeta::new(
+        "Sign & broadcast",
+    ))))
 }
 
 fn recipient_placeholder(chain: ChainId) -> &'static str {
@@ -1696,6 +1740,38 @@ mod tests {
     fn validate_amount_accepts_positive() {
         assert!(validate_amount("0.001").is_ok());
         assert!(validate_amount("1.5").is_ok());
+    }
+
+    #[test]
+    fn a_typed_fee_rate_applies_on_every_chain_that_takes_one() {
+        use ChainId::*;
+        for chain in [Bitcoin, BitcoinTestnet, Litecoin, Dogecoin, BitcoinCash] {
+            assert_eq!(
+                custom_fee(chain, "Custom", "1000"),
+                Ok(Some(1000)),
+                "{chain:?}"
+            );
+        }
+        assert_eq!(custom_fee(Dogecoin, "Normal (6 blocks)", ""), Ok(None));
+    }
+
+    #[test]
+    fn a_fee_rate_that_would_not_be_used_is_refused() {
+        use ChainId::*;
+        for chain in [Ethereum, BscMainnet, Monero] {
+            let state = SendState::new_with_book(chain, 1, make_book());
+            let Some(Field::Select(tiers)) = state.form.fields.get(FIELD_FEE_TIER) else {
+                panic!("no fee tier");
+            };
+            assert!(!tiers.options.iter().any(|t| t == "Custom"), "{chain:?}");
+            assert!(custom_fee(chain, "Custom", "5").is_err(), "{chain:?}");
+        }
+        // Typed with another tier chosen.
+        assert!(custom_fee(Dogecoin, "Normal (6 blocks)", "5").is_err());
+        assert!(custom_fee(Bitcoin, "Slow (12 blocks)", "5").is_err());
+        for bad in ["", "0", "1.5", "x"] {
+            assert!(custom_fee(Bitcoin, "Custom", bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

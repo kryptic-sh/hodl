@@ -174,13 +174,20 @@ impl Chain for EthereumChain {
     }
 
     fn build_tx(&self, params: SendParams) -> Result<UnsignedTx> {
+        let FeeRate::Gwei {
+            max_fee,
+            max_priority,
+            ..
+        } = params.fee
+        else {
+            return Err(Error::Chain(
+                "only a fee per gas applies to this chain; not sending".into(),
+            ));
+        };
         let from_str = params.from.as_str();
         let to_bytes = eth_address::from_str_normalized(params.to.as_str())?;
 
         let nonce = self.rpc.eth_get_transaction_count(from_str)?;
-        let base_fee = self.rpc.eth_gas_price()?;
-        let tip = self.rpc.eth_max_priority_fee_per_gas()?;
-        let max_fee = base_fee.saturating_add(tip);
 
         let value_wei = params.amount.atoms();
         let value_hex = format!("0x{:x}", value_wei);
@@ -189,21 +196,13 @@ impl Chain for EthereumChain {
             self.rpc
                 .eth_estimate_gas(from_str, params.to.as_str(), &value_hex, "0x")?;
 
-        let (max_priority, max_fee_final) = match params.fee {
-            FeeRate::Gwei {
-                max_fee,
-                max_priority,
-                ..
-            } => (max_priority, max_fee),
-            _ => (tip, max_fee),
-        };
-        check_fee(&self.params, max_fee_final, gas_limit)?;
+        check_fee(&self.params, max_fee, gas_limit)?;
 
         let tx = Eip1559Tx {
             chain_id: self.params.eip155_chain_id,
             nonce,
             max_priority_fee_per_gas: max_priority,
-            max_fee_per_gas: max_fee_final,
+            max_fee_per_gas: max_fee,
             gas_limit,
             to: to_bytes,
             value_wei,
@@ -254,9 +253,8 @@ mod tests {
     use super::*;
     use crate::rpc::JsonRpcTransport;
 
-    /// A node that quotes `gas_price` and `gas` for any transfer.
+    /// A node that quotes `gas` for any transfer.
     struct Node {
-        gas_price: u64,
         gas: u64,
     }
 
@@ -264,8 +262,7 @@ mod tests {
         fn call(&self, body: &str) -> Result<String> {
             let request: serde_json::Value = serde_json::from_str(body).unwrap();
             let result = match request["method"].as_str().unwrap() {
-                "eth_getTransactionCount" | "eth_maxPriorityFeePerGas" => 0,
-                "eth_gasPrice" => self.gas_price,
+                "eth_getTransactionCount" => 0,
                 "eth_estimateGas" => self.gas,
                 other => panic!("unexpected {other}"),
             };
@@ -274,19 +271,38 @@ mod tests {
     }
 
     fn build(params: NetworkParams, gas_price: u64, gas: u64) -> Result<UnsignedTx> {
+        let fee = FeeRate::Gwei {
+            max_fee: gas_price,
+            max_priority: 0,
+            chain: params.chain_id,
+        };
+        build_at(params, fee, gas)
+    }
+
+    fn build_at(params: NetworkParams, fee: FeeRate, gas: u64) -> Result<UnsignedTx> {
         let chain_id = params.chain_id;
-        let node = Node { gas_price, gas };
+        let node = Node { gas };
         let rpc = EthRpcClient::with_transport(Arc::new(node));
         let address = format!("0x{}", "11".repeat(20));
         EthereumChain::new(params, rpc).build_tx(SendParams {
             from: Address::new(address.clone(), chain_id),
             to: Address::new(address, chain_id),
             amount: Amount::from_atoms(1, chain_id),
-            fee: FeeRate::Custom {
-                value: 0,
-                chain: chain_id,
-            },
+            fee,
         })
+    }
+
+    #[test]
+    fn a_rate_that_is_not_per_gas_is_refused() {
+        let chain = ChainId::Ethereum;
+        for fee in [
+            FeeRate::SatsPerVbyte { sats: 5, chain },
+            FeeRate::Custom { value: 5, chain },
+        ] {
+            let built = build_at(NetworkParams::ETHEREUM_MAINNET, fee, 21_000);
+            let why = built.unwrap_err().to_string();
+            assert!(why.contains("only a fee per gas"), "{why}");
+        }
     }
 
     #[test]

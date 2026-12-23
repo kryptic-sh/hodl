@@ -13,7 +13,6 @@ deletes its file and its line.
 
 - [A certificate mismatch asks only when no other server connects](cert-mismatch-prompt.md)
 - [A contact's address can panic the send screen](contact-address-panic.md)
-- [The Custom fee tier is ignored outside Bitcoin](custom-fee-ignored.md)
 - [Electrum connects have no timeout, and a reply no deadline](electrum-timeouts.md)
 - [A default Electrum server no longer resolves](electrum3-cipig-gone.md) (#19)
 - [Sends on Ethereum and BSC fail](eth-bsc-sends-fail.md)
@@ -25,6 +24,7 @@ deletes its file and its line.
 
 - [Amounts go through `f64`](amounts-through-f64.md)
 - [Ethereum and BSC balances are capped at 64 bits](evm-balance-cap.md)
+- [Ethereum and BSC have no fee tiers and no custom fee](evm-fee-tiers.md)
 - [Sending on Navio does not work](navio-send.md)
 - [P2SH recipients fail at signing on Dogecoin and Bitcoin Cash](p2sh-recipients.md)
 

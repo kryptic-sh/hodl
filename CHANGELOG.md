@@ -22,6 +22,10 @@ and this project adheres to
   rather than building a transaction that is refused, the whole balance can be
   sent without a change output, and an amount too small to relay is refused.
   "Insufficient funds" names the most that can be sent.
+- The Custom fee tier applies on Litecoin, Dogecoin and Bitcoin Cash, where the
+  typed rate was dropped without a word. It is no longer offered on Ethereum and
+  BNB Smart Chain, where a sat/vB rate means nothing, and a rate typed while
+  another tier is chosen is refused.
 
 ## [0.8.0] - 2026-12-23
 
