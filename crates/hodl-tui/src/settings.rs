@@ -13,14 +13,15 @@ use hjkl_editor_tui::form::{FormPalette, draw_form};
 use hjkl_form::{
     CheckboxField, Field, FieldMeta, Form, FormMode, SelectField, SubmitField, TextFieldEditor,
 };
-use hodl_config::{Config, KdfPreset, LockConfig, TorConfig};
+use hodl_config::{Config, KdfPreset, LockConfig, TorConfig, write_atomic};
+use hodl_core::proxy::parse_socks5_url;
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 use crate::help::{HelpAction, HelpOverlay};
 
@@ -125,7 +126,27 @@ impl SettingsState {
     }
 
     fn try_save(&mut self, base: &Config) -> Option<Config> {
+        // Never write over an edit made since hodl read the file.
+        match Config::load(&self.config_path) {
+            Ok(on_disk) if on_disk == *base => {}
+            Ok(_) => {
+                let message = "not saved: config.toml changed since hodl read it; restart hodl";
+                self.message = Some((message.into(), true));
+                return None;
+            }
+            Err(e) => {
+                self.message = Some((format!("not saved: {e}"), true));
+                return None;
+            }
+        }
         let cfg = self.read_config(base);
+        // The file may hold an empty proxy while Tor is off.
+        if cfg.tor.enabled
+            && let Err(e) = parse_socks5_url(&cfg.tor.socks5)
+        {
+            self.message = Some((format!("not saved: {e}; fix config.toml"), true));
+            return None;
+        }
         let toml_str = match toml::to_string_pretty(&cfg) {
             Ok(s) => s,
             Err(e) => {
@@ -142,15 +163,8 @@ impl SettingsState {
             self.message = Some((format!("create dir failed: {e}"), true));
             return None;
         }
-        // Atomic temp + rename so a crash mid-write can't truncate the
-        // existing config.
-        let tmp = self.config_path.with_extension("toml.tmp");
-        if let Err(e) = std::fs::write(&tmp, toml_str.as_bytes()) {
+        if let Err(e) = write_atomic(&self.config_path, &toml_str) {
             self.message = Some((format!("write failed: {e}"), true));
-            return None;
-        }
-        if let Err(e) = std::fs::rename(&tmp, &self.config_path) {
-            self.message = Some((format!("rename failed: {e}"), true));
             return None;
         }
         self.message = Some(("settings saved".into(), false));
@@ -241,7 +255,10 @@ pub fn draw(f: &mut Frame, area: Rect, state: &mut SettingsState) {
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(2)])
+        .constraints([
+            Constraint::Min(1),
+            Constraint::Length(if state.message.is_some() { 4 } else { 2 }),
+        ])
         .split(inner);
 
     let result = draw_form(f, chunks[0], &mut state.form, &FormPalette::dark());
@@ -255,7 +272,9 @@ pub fn draw(f: &mut Frame, area: Rect, state: &mut SettingsState) {
         } else {
             Style::default().fg(Color::Green)
         };
-        Paragraph::new(Line::from(Span::styled(msg.clone(), style))).alignment(Alignment::Center)
+        Paragraph::new(Line::from(Span::styled(msg.clone(), style)))
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true })
     } else {
         Paragraph::new(Line::from(Span::styled(
             "j/k focus • Space toggle • h/l cycle select • Enter save • Esc back",
@@ -297,6 +316,60 @@ mod tests {
         let state = make_state(&cfg, &dir);
         let out = state.read_config(&cfg);
         assert!(out.tor.enabled);
+    }
+
+    #[test]
+    fn save_leaves_a_file_that_does_not_load() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config::default();
+        let mut state = make_state(&cfg, &dir);
+        let edited = "[torr]\nenabled = true\n";
+        std::fs::write(&state.config_path, edited).unwrap();
+        assert!(state.try_save(&cfg).is_none());
+        assert_eq!(std::fs::read_to_string(&state.config_path).unwrap(), edited);
+        assert!(matches!(&state.message, Some((_, true))), "no error shown");
+    }
+
+    #[test]
+    fn save_leaves_an_edit_made_since_the_load() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config::default();
+        let mut state = make_state(&cfg, &dir);
+        let edited = "[tor]\nenabled = true\n";
+        std::fs::write(&state.config_path, edited).unwrap();
+        assert!(state.try_save(&cfg).is_none());
+        assert_eq!(std::fs::read_to_string(&state.config_path).unwrap(), edited);
+        assert!(matches!(&state.message, Some((m, true)) if m.contains("restart hodl")));
+    }
+
+    #[test]
+    fn tor_is_not_enabled_over_an_empty_proxy() {
+        let dir = TempDir::new().unwrap();
+        let mut cfg = Config::default();
+        cfg.tor.socks5 = String::new();
+        let mut state = make_state(&cfg, &dir);
+        let written = toml::to_string_pretty(&cfg).unwrap();
+        std::fs::write(&state.config_path, &written).unwrap();
+        let cfg = Config::load(&state.config_path).unwrap();
+        if let Some(Field::Checkbox(tor)) = state.form.fields.get_mut(F_TOR) {
+            tor.value = true;
+        }
+        assert!(state.try_save(&cfg).is_none());
+        let (message, _) = state.message.expect("a message");
+        assert!(message.contains("tor.socks5"), "{message}");
+        assert_eq!(
+            std::fs::read_to_string(&state.config_path).unwrap(),
+            written
+        );
+    }
+
+    #[test]
+    fn a_saved_config_can_be_saved_again() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config::default();
+        let mut state = make_state(&cfg, &dir);
+        let saved = state.try_save(&cfg).expect("first save");
+        assert!(state.try_save(&saved).is_some(), "{:?}", state.message);
     }
 
     #[test]

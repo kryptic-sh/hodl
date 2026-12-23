@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::LEGACY_CHAIN_KEYS;
 use crate::error::ConfigError;
+use crate::file::{load_toml, write_atomic};
 
 /// A named recipient address.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -19,6 +20,7 @@ pub struct Contact {
 
 /// The full address book — a flat list of contacts.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct AddressBook {
     #[serde(default, deserialize_with = "deserialize_entries")]
     pub entries: Vec<Contact>,
@@ -26,6 +28,7 @@ pub struct AddressBook {
 
 /// A contact as it appears on disk, before its chain name is resolved.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawContact {
     label: String,
     address: String,
@@ -59,13 +62,8 @@ impl<'de> Deserialize<'de> for ContactChain {
 
 /// Drop contacts naming a retired chain, keeping the rest.
 ///
-/// The stakes here are higher than in `config.rs`: `AddressBook::load` is
-/// consumed with `unwrap_or_default()`, and the address-book screen persists
-/// with `toml::to_string_pretty(self)` over the whole struct. So one contact
-/// carrying a retired chain name would fail the parse, hand the screen an
-/// empty book, and the next "add contact" would overwrite the file — taking
-/// every unrelated contact with it. Dropping the one stale entry keeps the
-/// rest recoverable.
+/// One contact carrying a retired chain name must not make the whole book
+/// unreadable, with every unrelated contact in it.
 fn deserialize_entries<'de, D>(de: D) -> Result<Vec<Contact>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -81,8 +79,7 @@ where
                 note: c.note,
             }),
             ContactChain::Retired(name) => tracing::warn!(
-                "address book: dropping contact {:?} — chain {name} is no longer supported",
-                c.label
+                "address book: dropping a contact — chain {name} is no longer supported"
             ),
         }
     }
@@ -90,37 +87,10 @@ where
 }
 
 impl AddressBook {
-    /// Load from `path`. Returns `Self::default()` if the file does not exist.
-    /// Never writes to disk.
+    /// Load from `path`. Returns `Self::default()` if the file does not exist,
+    /// and an error if it is there and does not load. Never writes to disk.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let src = std::fs::read_to_string(path).map_err(|e| ConfigError::Io {
-            path: path.to_path_buf(),
-            source: e,
-        })?;
-        toml::from_str::<Self>(&src).map_err(|e| {
-            let span = e.span().unwrap_or(0..0);
-            let before = &src[..span.start.min(src.len())];
-            let line = before.lines().count().max(1);
-            let col = before
-                .rfind('\n')
-                .map(|p| span.start - p)
-                .unwrap_or(span.start + 1);
-            let snippet = src
-                .lines()
-                .nth(line.saturating_sub(1))
-                .unwrap_or("")
-                .to_string();
-            ConfigError::Parse {
-                path: path.to_path_buf(),
-                line,
-                col,
-                message: e.message().to_string(),
-                snippet,
-            }
-        })
+        load_toml(path)
     }
 
     /// Persist to `path` (explicit save only — never called automatically).
@@ -133,11 +103,10 @@ impl AddressBook {
                 source: e,
             })?;
         }
-        std::fs::write(path, content).map_err(|e| ConfigError::Io {
+        write_atomic(path, &content).map_err(|e| ConfigError::Io {
             path: path.to_path_buf(),
             source: e,
-        })?;
-        Ok(())
+        })
     }
 
     /// Default path: `hjkl_config::config_dir("hodl")/address_book.toml`.
@@ -151,10 +120,7 @@ impl AddressBook {
 #[cfg(test)]
 mod tests {
     /// A contact left behind by the NavCoin era must not take the rest of the
-    /// book with it. `AddressBook::load` is consumed with
-    /// `unwrap_or_default()` and the screen saves the whole struct back, so a
-    /// hard parse error here means the next edit silently overwrites every
-    /// surviving contact.
+    /// book with it.
     #[test]
     fn retired_chain_contact_is_dropped_not_fatal() {
         let tmp = tempfile::tempdir().unwrap();
@@ -205,6 +171,60 @@ chain = "monero"
 
     use super::*;
     use tempfile::TempDir;
+
+    /// A mistyped key read as nothing would be erased by the next save.
+    #[test]
+    fn an_unknown_key_or_table_is_refused() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("address_book.toml");
+        let contact = "label = \"x\"\naddress = \"y\"\nchain = \"bitcoin\"\n";
+        for src in [
+            format!("[[entrys]]\n{contact}"),
+            format!("[[entries]]\n{contact}notes = \"z\"\n"),
+        ] {
+            std::fs::write(&path, &src).unwrap();
+            assert!(AddressBook::load(&path).is_err(), "{src:?}");
+        }
+    }
+
+    /// A second name for the old file keeps the old content only if the save
+    /// swaps a new file in rather than writing over the old one.
+    #[test]
+    fn a_save_replaces_the_file_instead_of_rewriting_it() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("address_book.toml");
+        let old = tmp.path().join("old.toml");
+        std::fs::write(&path, "").unwrap();
+        std::fs::hard_link(&path, &old).unwrap();
+        let mut book = AddressBook::default();
+        book.entries.push(Contact {
+            label: "Alice".into(),
+            address: "bc1qalicexyz".into(),
+            chain: ChainId::Bitcoin,
+            note: None,
+        });
+        book.save(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "");
+        assert_eq!(AddressBook::load(&path).unwrap(), book);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_keeps_the_symlink_and_the_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join("real.toml");
+        let path = tmp.path().join("address_book.toml");
+        std::fs::write(&target, "").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        AddressBook::default().save(&path).unwrap();
+        assert!(path.is_symlink());
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!std::fs::read_to_string(&target).unwrap().is_empty());
+    }
 
     #[test]
     fn missing_file_returns_default() {

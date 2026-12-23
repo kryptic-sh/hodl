@@ -77,7 +77,11 @@ where
     // Attempt before entering the main loop so the user never sees the
     // password prompt if the keyring entry is present and valid.
     #[cfg(feature = "keyring")]
-    let meta = WalletMeta::load(data_root, &wallet.name).unwrap_or_default();
+    let meta = WalletMeta::load(data_root, &wallet.name).unwrap_or_else(|e| {
+        // Without it the password prompt shows, and nothing writes the file.
+        tracing::warn!(wallet = %wallet.name, "cannot read the wallet meta: {e}");
+        WalletMeta::default()
+    });
     #[cfg(feature = "keyring")]
     {
         if meta.keyring
@@ -347,6 +351,15 @@ impl Drop for LockState {
     }
 }
 
+/// The wallets on disk, or `None` after showing why they cannot be listed.
+fn wallet_names(state: &mut LockState, data_root: &Path) -> Option<Vec<String>> {
+    list_wallets(data_root)
+        .map_err(|e| {
+            state.message = Some((format!("cannot list wallets: {e}"), MessageKind::Error));
+        })
+        .ok()
+}
+
 fn handle_key(
     state: &mut LockState,
     wallet: &Wallet,
@@ -388,7 +401,7 @@ fn handle_key(
 
     // `w` opens the wallet switcher picker.
     if k.code == KeyCode::Char('w') && state.form.mode == FormMode::Normal {
-        let names = list_wallets(data_root).unwrap_or_default();
+        let names = wallet_names(state, data_root)?;
         if names.is_empty() {
             state.message = Some(("no other wallets found".into(), MessageKind::Info));
         } else {
@@ -405,7 +418,7 @@ fn handle_key(
         && let KeyCode::Char(c @ '1'..='9') = k.code
     {
         let idx = (c as u8 - b'1') as usize;
-        let names = list_wallets(data_root).unwrap_or_default();
+        let names = wallet_names(state, data_root)?;
         match names.get(idx) {
             Some(name) if name != &wallet.name => {
                 return Some(Outcome::SwitchWallet(name.clone()));
@@ -664,6 +677,23 @@ mod tests {
             state.form.handle_input(ki(c));
         }
         state.form.handle_input(special(Key::Esc));
+    }
+
+    #[test]
+    fn a_wallet_list_that_cannot_be_read_is_not_an_empty_one() {
+        let dir = TempDir::new().unwrap();
+        let wallet = test_wallet(&dir);
+        let broken = TempDir::new().unwrap();
+        std::fs::write(broken.path().join("wallets"), b"not a directory").unwrap();
+        for c in ['w', '2'] {
+            let mut state = LockState::new();
+            let key = crossterm::event::KeyEvent::from(KeyCode::Char(c));
+            assert!(handle_key(&mut state, &wallet, key, broken.path()).is_none());
+            assert!(
+                matches!(&state.message, Some((m, MessageKind::Error)) if m.starts_with("cannot list")),
+                "{c}"
+            );
+        }
     }
 
     #[test]

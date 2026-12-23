@@ -9,6 +9,7 @@ pub mod active_chain;
 pub mod address_book;
 pub mod addresses;
 pub mod app;
+pub mod broadcasts;
 pub mod clipboard;
 pub mod format;
 pub mod help;
@@ -23,7 +24,7 @@ pub mod settings;
 pub mod splash;
 pub mod tofu_overlay;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -32,7 +33,6 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use hodl_config::Config;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
@@ -42,9 +42,7 @@ pub use app::DEFAULT_IDLE_TIMEOUT;
 ///
 /// Idle timeout is read from `Config.lock.idle_timeout_secs` at startup.
 pub fn run(data_root: PathBuf, wallet_name: String) -> Result<()> {
-    let splash_enabled = splash_enabled_from_data_root(&data_root);
-    let mut app = app::App::new_unlock(data_root, wallet_name)?;
-    with_terminal(splash_enabled, |terminal| app.run(terminal))
+    run_app(app::App::new_unlock(data_root, wallet_name)?)
 }
 
 /// Same as [`run`] but overrides the idle timeout (used in tests).
@@ -53,9 +51,11 @@ pub fn run_with_timeout(
     wallet_name: String,
     idle_timeout: Duration,
 ) -> Result<()> {
-    let splash_enabled = splash_enabled_from_data_root(&data_root);
-    let mut app = app::App::new_unlock_with_timeout(data_root, wallet_name, idle_timeout)?;
-    with_terminal(splash_enabled, |terminal| app.run(terminal))
+    run_app(app::App::new_unlock_with_timeout(
+        data_root,
+        wallet_name,
+        idle_timeout,
+    )?)
 }
 
 /// Run the create-wallet onboarding TUI, then drop into the lock screen.
@@ -65,9 +65,7 @@ pub fn run_with_timeout(
 /// Without the `keyring` feature there is no keyring and `use_keyring` has no
 /// effect.
 pub fn run_create(data_root: PathBuf, wallet_name: String, use_keyring: bool) -> Result<()> {
-    let splash_enabled = splash_enabled_from_data_root(&data_root);
-    let mut app = app::App::new_create(data_root, wallet_name, use_keyring)?;
-    with_terminal(splash_enabled, |terminal| app.run(terminal))
+    run_app(app::App::new_create(data_root, wallet_name, use_keyring)?)
 }
 
 /// Run the restore-wallet onboarding TUI, then drop into the lock screen.
@@ -77,9 +75,7 @@ pub fn run_create(data_root: PathBuf, wallet_name: String, use_keyring: bool) ->
 /// Without the `keyring` feature there is no keyring and `use_keyring` has no
 /// effect.
 pub fn run_restore(data_root: PathBuf, wallet_name: String, use_keyring: bool) -> Result<()> {
-    let splash_enabled = splash_enabled_from_data_root(&data_root);
-    let mut app = app::App::new_restore(data_root, wallet_name, use_keyring)?;
-    with_terminal(splash_enabled, |terminal| app.run(terminal))
+    run_app(app::App::new_restore(data_root, wallet_name, use_keyring)?)
 }
 
 /// Stub kept for the bin's existing call shape.
@@ -88,11 +84,13 @@ pub fn run_default() -> Result<()> {
     Ok(())
 }
 
-/// Read `[ui] splash` from config. Returns `true` (default-on) if config is
-/// missing or the field is absent.
-fn splash_enabled_from_data_root(data_root: &Path) -> bool {
-    let path = Config::default_path().unwrap_or_else(|_| data_root.join("config.toml"));
-    Config::load(&path).unwrap_or_default().ui.splash
+fn run_app(mut app: app::App) -> Result<()> {
+    let result = with_terminal(app.splash_enabled(), |terminal| app.run(terminal));
+    // After the terminal is restored, so that it stays on screen.
+    if let Some(words) = app.parting_words() {
+        eprintln!("{words}");
+    }
+    result
 }
 
 fn with_terminal<F>(splash_enabled: bool, f: F) -> Result<()>

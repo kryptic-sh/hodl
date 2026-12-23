@@ -8,18 +8,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use crossterm::event::{self, Event, KeyEventKind, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 
-use hodl_config::{AddressBook, Config, KnownHosts};
+use hodl_config::{AddressBook, Config, ConfigError, KnownHosts};
 use hodl_core::ChainId;
 use hodl_wallet::{UnlockedWallet, Wallet};
 
 use crate::account::{self, AccountAction, AccountState};
 use crate::address_book::{self, AddressBookAction, AddressBookState};
 use crate::addresses::{self, AddressesAction, AddressesState};
+use crate::broadcasts::LeftBroadcasts;
 use crate::clipboard::ClipboardHandle;
 use crate::help::{HelpAction, HelpOverlay};
 use crate::lock::{self, Outcome as LockOutcome};
@@ -28,9 +29,9 @@ use crate::receive::{self, ReceiveAction, ReceiveState};
 use crate::scan_cache::ScanCache;
 use crate::send::{self, SendAction, SendState};
 use crate::settings::{self, SettingsAction, SettingsState};
-use crate::tofu_overlay::{TofuAction, TofuOverlay};
+use crate::tofu_overlay::{TofuAction, TofuOverlay, trust_new};
 
-/// Fallback idle timeout when the config cannot be loaded.
+/// Idle timeout used when the config sets `idle_timeout_secs` to zero.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Which screen triggered the TOFU mismatch (used to decide how to respawn
@@ -82,15 +83,17 @@ pub struct App {
     /// from the unlocked seed so re-locking drops both the in-memory
     /// hashmap and the key (zeroized via `ScanCache::Drop`).
     scan_cache: Option<ScanCache>,
+    /// Broadcasts that outlived their Send screen. Locking keeps them.
+    broadcasts: LeftBroadcasts,
 }
 
 impl App {
     pub fn new_unlock(data_root: PathBuf, wallet_name: String) -> Result<Self> {
+        let config = load_config(&data_root)?;
+        let known_hosts = load_known_hosts(&data_root)?;
         let wallet = Wallet::open(&data_root, &wallet_name)?;
-        let config = load_config(&data_root);
         let idle_timeout = idle_timeout_from_config(&config);
         let clipboard = ClipboardHandle::new()?;
-        let known_hosts = load_known_hosts(&data_root);
         Ok(Self {
             data_root,
             wallet: Some(wallet),
@@ -104,14 +107,15 @@ impl App {
             tofu_overlay: None,
             known_hosts,
             scan_cache: None,
+            broadcasts: LeftBroadcasts::default(),
         })
     }
 
     pub fn new_create(data_root: PathBuf, wallet_name: String, use_keyring: bool) -> Result<Self> {
-        let config = load_config(&data_root);
+        let config = load_config(&data_root)?;
+        let known_hosts = load_known_hosts(&data_root)?;
         let idle_timeout = idle_timeout_from_config(&config);
         let clipboard = ClipboardHandle::new()?;
-        let known_hosts = load_known_hosts(&data_root);
         let ob_state = OnboardingState::new_with_keyring(
             OnboardingMode::Create,
             data_root.clone(),
@@ -131,14 +135,15 @@ impl App {
             tofu_overlay: None,
             known_hosts,
             scan_cache: None,
+            broadcasts: LeftBroadcasts::default(),
         })
     }
 
     pub fn new_restore(data_root: PathBuf, wallet_name: String, use_keyring: bool) -> Result<Self> {
-        let config = load_config(&data_root);
+        let config = load_config(&data_root)?;
+        let known_hosts = load_known_hosts(&data_root)?;
         let idle_timeout = idle_timeout_from_config(&config);
         let clipboard = ClipboardHandle::new()?;
-        let known_hosts = load_known_hosts(&data_root);
         let ob_state = OnboardingState::new_with_keyring(
             OnboardingMode::Restore,
             data_root.clone(),
@@ -158,6 +163,7 @@ impl App {
             tofu_overlay: None,
             known_hosts,
             scan_cache: None,
+            broadcasts: LeftBroadcasts::default(),
         })
     }
 
@@ -167,10 +173,10 @@ impl App {
         wallet_name: String,
         idle_timeout: Duration,
     ) -> Result<Self> {
+        let config = load_config(&data_root)?;
+        let known_hosts = load_known_hosts(&data_root)?;
         let wallet = Wallet::open(&data_root, &wallet_name)?;
-        let config = load_config(&data_root);
         let clipboard = ClipboardHandle::new()?;
-        let known_hosts = load_known_hosts(&data_root);
         Ok(Self {
             data_root,
             wallet: Some(wallet),
@@ -184,7 +190,18 @@ impl App {
             tofu_overlay: None,
             known_hosts,
             scan_cache: None,
+            broadcasts: LeftBroadcasts::default(),
         })
+    }
+
+    /// `[ui] splash` of the loaded config.
+    pub fn splash_enabled(&self) -> bool {
+        self.config.ui.splash
+    }
+
+    /// What to tell the user of broadcasts once [`Self::run`] has returned.
+    pub fn parting_words(&mut self) -> Option<String> {
+        self.broadcasts.parting_words()
     }
 
     pub fn run<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> Result<()>
@@ -269,6 +286,8 @@ impl App {
                         continue;
                     }
 
+                    self.poll_broadcasts();
+
                     // Poll the background load channel before waiting for events.
                     // If data just arrived we redraw immediately; if still empty
                     // we fall through to event::poll with the short timeout.
@@ -308,7 +327,7 @@ impl App {
                     // Use a short timeout while loading so the spinner animates
                     // smoothly; fall back to 250 ms when idle.
                     let loading = matches!(&self.screen, Screen::Accounts(s) if s.is_scanning());
-                    let wait = if loading {
+                    let wait = if loading || self.broadcasts.is_waiting() {
                         Duration::from_millis(80)
                     } else {
                         Duration::from_millis(250)
@@ -349,11 +368,14 @@ impl App {
                                 .unwrap_or(TofuAction::None);
                             match action {
                                 TofuAction::TrustNew => {
-                                    if let Some((ref ov, _)) = self.tofu_overlay {
-                                        let host = ov.host().to_string();
-                                        let presented = ov.presented().to_string();
-                                        self.apply_trust_new(host, presented);
-                                    }
+                                    let unsaved = self.tofu_overlay.as_ref().and_then(|(ov, _)| {
+                                        trust_new(
+                                            &self.known_hosts,
+                                            &self.data_root,
+                                            ov.host(),
+                                            ov.presented(),
+                                        )
+                                    });
                                     self.tofu_overlay = None;
                                     // Respawn the scan with the updated pin.
                                     if let Screen::Accounts(s) = &mut self.screen
@@ -364,6 +386,8 @@ impl App {
                                             .as_ref()
                                             .and_then(|c| c.get(s.current_chain));
                                         s.start_load(unlocked, cached);
+                                        // `start_load` clears the message.
+                                        s.flash = unsaved;
                                     }
                                 }
                                 TofuAction::StayPinned => {
@@ -521,15 +545,7 @@ impl App {
                             account,
                             total_balance_sats,
                         }) => {
-                            let send_state = SendState::new(
-                                chain,
-                                account,
-                                total_balance_sats,
-                                self.config.clone(),
-                                Arc::clone(&self.known_hosts),
-                                self.data_root.clone(),
-                            );
-                            self.screen = Screen::Send(Box::new(send_state));
+                            self.open_send(chain, account, total_balance_sats);
                         }
                         Some(AccountAction::OpenSettings) => {
                             self.screen = Screen::Settings;
@@ -734,11 +750,14 @@ impl App {
                                 .unwrap_or(TofuAction::None);
                             match action {
                                 TofuAction::TrustNew => {
-                                    if let Some((ref ov, _)) = self.tofu_overlay {
-                                        let host = ov.host().to_string();
-                                        let presented = ov.presented().to_string();
-                                        self.apply_trust_new(host, presented);
-                                    }
+                                    let unsaved = self.tofu_overlay.as_ref().and_then(|(ov, _)| {
+                                        trust_new(
+                                            &self.known_hosts,
+                                            &self.data_root,
+                                            ov.host(),
+                                            ov.presented(),
+                                        )
+                                    });
                                     self.tofu_overlay = None;
                                     // Respawn the scan on the embedded AccountState.
                                     if let (Screen::Addresses { accounts, .. }, Some(unlocked)) =
@@ -749,6 +768,7 @@ impl App {
                                             .as_ref()
                                             .and_then(|c| c.get(accounts.current_chain));
                                         accounts.start_load(unlocked, cached);
+                                        accounts.flash = unsaved;
                                     }
                                 }
                                 TofuAction::StayPinned => {
@@ -978,7 +998,10 @@ impl App {
                         Screen::Send(s) => s,
                         _ => unreachable!(),
                     };
-                    match send::event_loop(terminal, send_state, unlocked)? {
+                    let result = send::event_loop(terminal, send_state, unlocked);
+                    // Before `?`, so that no broadcast goes unreported.
+                    self.follow_broadcast();
+                    match result? {
                         SendAction::Back | SendAction::Quit => {
                             self.enter_accounts();
                         }
@@ -990,12 +1013,7 @@ impl App {
                     let mut settings_state = SettingsState::new(&self.config, cfg_path);
 
                     match settings::event_loop(terminal, &mut settings_state, &self.config)? {
-                        SettingsAction::Saved(new_cfg) => {
-                            self.config = new_cfg;
-                            // Re-derive the idle timeout from the updated config.
-                            self.idle_timeout = idle_timeout_from_config(&self.config);
-                            self.enter_accounts();
-                        }
+                        SettingsAction::Saved(new_cfg) => self.apply_settings(new_cfg),
                         SettingsAction::Back => {
                             self.enter_accounts();
                         }
@@ -1004,6 +1022,53 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Take in the broadcasts that have ended, for the Accounts screen.
+    fn poll_broadcasts(&mut self) {
+        self.broadcasts.poll();
+        if let Screen::Accounts(s) = &mut self.screen {
+            s.broadcast_notice = self.broadcasts.notice();
+        }
+    }
+
+    fn open_send(&mut self, chain: ChainId, account: u32, total_balance_sats: u64) {
+        // This send is new: drop the outcomes the user has had on screen.
+        if let Screen::Accounts(s) = &self.screen
+            && let Some(drawn) = &s.drawn_notice
+        {
+            self.broadcasts.dismiss(drawn);
+        }
+        let send_state = SendState::new(
+            chain,
+            account,
+            total_balance_sats,
+            self.config.clone(),
+            Arc::clone(&self.known_hosts),
+            self.data_root.clone(),
+        );
+        self.screen = Screen::Send(Box::new(send_state));
+    }
+
+    /// Take over the broadcast of a Send screen that is about to go.
+    fn follow_broadcast(&mut self) {
+        if let Screen::Send(s) = &mut self.screen
+            && let Some(broadcast) = s.take_broadcast()
+        {
+            self.broadcasts.follow(broadcast);
+        }
+    }
+
+    /// Go on with the settings just saved.
+    fn apply_settings(&mut self, new_cfg: Config) {
+        // A broadcast must not go on over the old network settings.
+        if new_cfg.tor != self.config.tor || new_cfg.chains != self.config.chains {
+            self.broadcasts.cancel();
+        }
+        self.config = new_cfg;
+        // Re-derive the idle timeout from the updated config.
+        self.idle_timeout = idle_timeout_from_config(&self.config);
+        self.enter_accounts();
     }
 
     fn make_accounts(&self) -> AccountState {
@@ -1041,33 +1106,28 @@ impl App {
         self.help_overlay = None;
         self.tofu_overlay = None;
     }
-
-    /// Persist the new fingerprint for `host` into the shared `KnownHosts`
-    /// store and atomically save to disk.
-    ///
-    /// Uses poison-recovery on the mutex — never panics.
-    fn apply_trust_new(&mut self, host: String, fingerprint: String) {
-        let mut kh = match self.known_hosts.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        kh.insert(host.clone(), fingerprint);
-        if let Err(e) = kh.save(&self.data_root) {
-            tracing::warn!("save known_hosts after Trust new for {host}: {e}");
-        }
-    }
 }
 
-fn load_config(data_root: &Path) -> Config {
+fn load_config(data_root: &Path) -> Result<Config> {
     let path = Config::default_path().unwrap_or_else(|_| data_root.join("config.toml"));
-    Config::load(&path).unwrap_or_default()
+    Config::load(&path).map_err(refuse_to_start)
 }
 
 /// Load the TOFU known-hosts store from `<data_root>/known_hosts.toml`.
 /// Returns an empty default if the file is missing. Never writes to disk.
-fn load_known_hosts(data_root: &Path) -> Arc<Mutex<KnownHosts>> {
-    let kh = KnownHosts::load(data_root).unwrap_or_default();
-    Arc::new(Mutex::new(kh))
+fn load_known_hosts(data_root: &Path) -> Result<Arc<Mutex<KnownHosts>>> {
+    let kh = KnownHosts::load(data_root).map_err(refuse_to_start)?;
+    Ok(Arc::new(Mutex::new(kh)))
+}
+
+/// A file of the user's that does not load stops the start: defaults in its
+/// place would turn Tor off, use the public servers and forget the pinned
+/// certificates.
+fn refuse_to_start(e: ConfigError) -> anyhow::Error {
+    anyhow!(
+        "{e}\nhodl did not start: nothing was changed and no server was contacted. \
+         Fix the file and run hodl again."
+    )
 }
 
 /// Derive idle timeout from config. Falls back to `DEFAULT_IDLE_TIMEOUT`.
@@ -1077,5 +1137,109 @@ fn idle_timeout_from_config(config: &Config) -> Duration {
         DEFAULT_IDLE_TIMEOUT
     } else {
         Duration::from_secs(secs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::Sender;
+
+    use hodl_core::Cancel;
+
+    use super::*;
+    use crate::broadcasts::{BroadcastOutcome, pending};
+
+    fn app(data_root: &Path) -> App {
+        App {
+            data_root: data_root.to_path_buf(),
+            wallet: None,
+            unlocked: None,
+            config: Config::default(),
+            screen: Screen::Lock,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            last_activity: Instant::now(),
+            clipboard: ClipboardHandle::new().unwrap(),
+            help_overlay: None,
+            tofu_overlay: None,
+            known_hosts: Arc::default(),
+            scan_cache: None,
+            broadcasts: LeftBroadcasts::default(),
+        }
+    }
+
+    /// Open Send, start a broadcast there and leave. Returns its worker's end.
+    fn leave_a_broadcast(app: &mut App) -> (Sender<BroadcastOutcome>, Cancel) {
+        app.open_send(ChainId::Bitcoin, 0, 0);
+        let (tx, broadcast) = pending(ChainId::Bitcoin);
+        let cancel = broadcast.cancel.clone();
+        let Screen::Send(send) = &mut app.screen else {
+            panic!("not on Send");
+        };
+        send.set_broadcast(broadcast);
+        app.follow_broadcast();
+        app.enter_accounts();
+        (tx, cancel)
+    }
+
+    fn notice(app: &mut App) -> Option<String> {
+        app.poll_broadcasts();
+        let Screen::Accounts(s) = &app.screen else {
+            panic!("not on Accounts");
+        };
+        s.broadcast_notice.clone()
+    }
+
+    #[test]
+    fn a_broadcast_is_followed_after_the_send_screen_is_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let (tx, cancel) = leave_a_broadcast(&mut app);
+        assert!(notice(&mut app).unwrap().contains("in progress"));
+        assert!(cancel.check().is_ok());
+        tx.send(BroadcastOutcome::Ok("abc".into())).unwrap();
+        assert!(notice(&mut app).unwrap().ends_with("sent: abc"));
+    }
+
+    #[test]
+    fn only_a_changed_network_setting_stops_a_broadcast() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut tor = Config::default();
+        tor.tor.enabled = true;
+        let mut chains = Config::default();
+        chains.chains.clear();
+        let timeout = Config {
+            lock: hodl_config::LockConfig {
+                idle_timeout_secs: 60,
+            },
+            ..Config::default()
+        };
+        for (saved, stops) in [(timeout, false), (tor, true), (chains, true)] {
+            let mut app = app(tmp.path());
+            let (_tx, cancel) = leave_a_broadcast(&mut app);
+            app.apply_settings(saved);
+            assert_eq!(cancel.check().is_err(), stops);
+        }
+    }
+
+    #[test]
+    fn opening_send_drops_only_an_outcome_that_was_drawn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let (tx, _) = leave_a_broadcast(&mut app);
+        tx.send(BroadcastOutcome::Ok("abc".into())).unwrap();
+        assert!(notice(&mut app).is_some());
+        app.open_send(ChainId::Bitcoin, 0, 0);
+        app.enter_accounts();
+        assert!(notice(&mut app).is_some(), "dropped unseen");
+
+        let backend = ratatui::backend::TestBackend::new(80, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let Screen::Accounts(s) = &mut app.screen else {
+            panic!("not on Accounts");
+        };
+        terminal.draw(|f| account::draw(f, f.area(), s)).unwrap();
+        app.open_send(ChainId::Bitcoin, 0, 0);
+        app.enter_accounts();
+        assert_eq!(notice(&mut app), None);
     }
 }

@@ -10,7 +10,9 @@ use hodl_chain_ethereum::{EthRpcClient, EthereumChain, NetworkParams as EthNetwo
 use hodl_chain_monero::{LwsClient, MoneroChain, NetworkParams as XmrNetworkParams};
 use hodl_config::{Config, Endpoint, KnownHosts, TokenSpec};
 use hodl_core::error::{Error, Result};
-use hodl_core::{Address, Amount, Chain, ChainId, FeeRate, SendParams, SignedTx, TxId, UnsignedTx};
+use hodl_core::{
+    Address, Amount, Cancel, Chain, ChainId, FeeRate, SendParams, SignedTx, TxId, UnsignedTx,
+};
 use rand::seq::SliceRandom;
 
 pub enum ActiveChain {
@@ -46,12 +48,15 @@ impl ActiveChain {
     /// For Bitcoin-family chains the function connects to an Electrum server
     /// with TOFU cert pinning. `known_hosts` carries the persistent pin store;
     /// `data_root` is the directory where `known_hosts.toml` is written when a
-    /// new pin is recorded.
+    /// new pin is recorded. `cancel` is checked before every connection
+    /// attempt, and by a returned Electrum or JSON-RPC client before every
+    /// request. The Monero client is not given it.
     pub fn from_chain_id(
         id: ChainId,
         config: &Config,
         known_hosts: &Arc<Mutex<KnownHosts>>,
         data_root: &Path,
+        cancel: &Cancel,
     ) -> Result<Self> {
         let proxy = if config.tor.enabled {
             Some(config.tor.socks5.as_str())
@@ -73,8 +78,8 @@ impl ActiveChain {
                     .iter()
                     .filter(|ep| matches!(ep, Endpoint::Electrum { .. }))
                     .collect();
-                let electrum = try_endpoints("Electrum", id, &endpoints, |ep| {
-                    electrum_connect(ep, proxy, known_hosts, data_root)
+                let electrum = try_endpoints("Electrum", id, &endpoints, cancel, |ep| {
+                    electrum_connect(ep, proxy, known_hosts, data_root, cancel)
                 })?;
                 Ok(ActiveChain::Bitcoin(BitcoinChain::new(params, electrum)))
             }
@@ -87,15 +92,16 @@ impl ActiveChain {
                     .iter()
                     .filter(|ep| matches!(ep, Endpoint::JsonRpc { .. }))
                     .collect();
-                let rpc = try_endpoints("JsonRpc", id, &endpoints, |ep| {
+                let rpc = try_endpoints("JsonRpc", id, &endpoints, cancel, |ep| {
                     let url = match ep {
                         Endpoint::JsonRpc { url } => url.clone(),
                         _ => unreachable!(),
                     };
-                    match proxy {
-                        Some(p) => EthRpcClient::with_socks5(url, p),
-                        None => Ok(EthRpcClient::new(url)),
-                    }
+                    let client = match proxy {
+                        Some(p) => EthRpcClient::with_socks5(url, p)?,
+                        None => EthRpcClient::new(url),
+                    };
+                    Ok(client.with_cancel(cancel.clone()))
                 })?;
                 Ok(ActiveChain::Ethereum(
                     EthereumChain::new(params, rpc),
@@ -109,12 +115,15 @@ impl ActiveChain {
                     .iter()
                     .filter(|ep| matches!(ep, Endpoint::Lws { .. }))
                     .collect();
-                let lws = try_endpoints("Lws", id, &endpoints, |ep| {
+                let lws = try_endpoints("Lws", id, &endpoints, cancel, |ep| {
                     let url = match ep {
                         Endpoint::Lws { url } => url.clone(),
                         _ => unreachable!(),
                     };
-                    Ok(LwsClient::new(url))
+                    match proxy {
+                        Some(p) => LwsClient::with_socks5(url, p),
+                        None => Ok(LwsClient::new(url)),
+                    }
                 })?;
                 Ok(ActiveChain::Monero(MoneroChain::new(
                     XmrNetworkParams::MAINNET,
@@ -294,6 +303,7 @@ fn try_endpoints<T, F>(
     kind: &'static str,
     chain: ChainId,
     endpoints: &[&Endpoint],
+    cancel: &Cancel,
     mut connect: F,
 ) -> Result<T>
 where
@@ -312,10 +322,12 @@ where
     let mut last_err: Option<Error> = None;
     for i in order {
         let ep = endpoints[i];
+        cancel.check()?;
         match connect(ep) {
             Ok(client) => return Ok(client),
             Err(e) => {
-                tracing::warn!("{kind} connect failed for {ep:?}: {e}");
+                let host = url_host(endpoint_url(ep));
+                tracing::warn!("{kind} connect failed for {host}: {e}");
                 last_err = Some(e);
             }
         }
@@ -326,6 +338,44 @@ where
             chain.display_name()
         ))
     }))
+}
+
+fn endpoint_url(endpoint: &Endpoint) -> &str {
+    match endpoint {
+        Endpoint::Electrum { url, .. } | Endpoint::JsonRpc { url } | Endpoint::Lws { url } => url,
+    }
+}
+
+/// The `host[:port]` of an endpoint URL, for logs and messages: the rest of it
+/// can carry an API key or a password.
+fn url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+}
+
+/// Pin the certificate a first connection was shown. If another one is pinned
+/// for the server by now, the connection must not be used.
+fn pin_first_use(
+    known_hosts: &Mutex<KnownHosts>,
+    data_root: &Path,
+    host_port: String,
+    presented: String,
+) -> Result<()> {
+    let mut pins = known_hosts.lock().unwrap();
+    if let Err(e) = pins.pin(data_root, &host_port, &presented, false) {
+        tracing::warn!("failed to save known_hosts.toml: {e}");
+    }
+    match pins.get(&host_port) {
+        Some(pinned) if pinned != presented => Err(Error::TofuMismatch {
+            pinned: pinned.to_string(),
+            host: host_port,
+            presented,
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// Connect to an Electrum server from a URL like `ssl://host:60002` or
@@ -341,25 +391,30 @@ pub fn electrum_connect(
     proxy: Option<&str>,
     known_hosts: &Arc<Mutex<KnownHosts>>,
     data_root: &Path,
+    cancel: &Cancel,
 ) -> Result<ElectrumClient> {
     let url = match endpoint {
         Endpoint::Electrum { url, .. } => url.as_str(),
-        other => {
-            return Err(Error::Endpoint(format!(
-                "expected Electrum endpoint, got {other:?}"
-            )));
-        }
+        _ => return Err(Error::Endpoint("expected an Electrum endpoint".into())),
     };
+    let shown = url_host(url);
 
     let (scheme, rest) = url
         .split_once("://")
-        .ok_or_else(|| Error::Network(format!("invalid Electrum URL (missing scheme): {url}")))?;
+        .ok_or_else(|| Error::Network(format!("invalid Electrum URL (missing scheme): {shown}")))?;
+    // What precedes an `@` would be taken for the host, and printed with it.
+    // The URL is not quoted: it holds a password.
+    if rest.contains('@') {
+        return Err(Error::Network(
+            "invalid Electrum URL: it cannot carry a user name or password".into(),
+        ));
+    }
     let (host, port_str) = rest
         .rsplit_once(':')
-        .ok_or_else(|| Error::Network(format!("invalid Electrum URL (missing port): {url}")))?;
+        .ok_or_else(|| Error::Network(format!("invalid Electrum URL (missing port): {shown}")))?;
     let port: u16 = port_str
         .parse()
-        .map_err(|_| Error::Network(format!("invalid port in Electrum URL: {url}")))?;
+        .map_err(|_| Error::Network(format!("invalid port in Electrum URL: {shown}")))?;
 
     let mut client = match (scheme, proxy) {
         ("ssl" | "tls", Some(p)) => {
@@ -371,10 +426,7 @@ pub fn electrum_connect(
                 .map(str::to_owned);
             let (client, new_fp) = ElectrumClient::connect_tls_via_socks5(host, port, p, pinned)?;
             if let Some(fp) = new_fp {
-                known_hosts.lock().unwrap().insert(host_port, fp);
-                if let Err(e) = known_hosts.lock().unwrap().save(data_root) {
-                    tracing::warn!("failed to save known_hosts.toml: {e}");
-                }
+                pin_first_use(known_hosts, data_root, host_port, fp)?;
             }
             client
         }
@@ -387,23 +439,21 @@ pub fn electrum_connect(
                 .map(str::to_owned);
             let (client, new_fp) = ElectrumClient::connect_tls(host, port, pinned)?;
             if let Some(fp) = new_fp {
-                known_hosts.lock().unwrap().insert(host_port, fp);
-                if let Err(e) = known_hosts.lock().unwrap().save(data_root) {
-                    tracing::warn!("failed to save known_hosts.toml: {e}");
-                }
+                pin_first_use(known_hosts, data_root, host_port, fp)?;
             }
             client
         }
         (_, Some(p)) => ElectrumClient::connect_tcp_via_socks5(host, port, p)?,
         (_, None) => ElectrumClient::connect_tcp(host, port)?,
-    };
+    }
+    .with_cancel(cancel.clone());
 
     // Negotiate protocol 1.4 explicitly. Without this the nav-io electrumx
     // fork defaults to ambient (1.5-style) responses that don't match our
     // flat-array deserialisation for blockchain.scripthash.get_history.
     // nav-io/navio-electrum pins "1.4" for its own mainnet server too.
     let (server_id, _proto) = client.server_version("hodl", "1.4")?;
-    tracing::debug!("electrum connected: {url} → {server_id}");
+    tracing::debug!("electrum connected: {shown} → {server_id}");
 
     Ok(client)
 }
@@ -452,7 +502,8 @@ mod tests {
         );
         let kh = empty_known_hosts();
         let tmp = tempfile::tempdir().unwrap();
-        let result = ActiveChain::from_chain_id(ChainId::Bitcoin, &cfg, &kh, tmp.path());
+        let result =
+            ActiveChain::from_chain_id(ChainId::Bitcoin, &cfg, &kh, tmp.path(), &Cancel::default());
         // Either succeeds (unlikely in test env) or fails with a network
         // error — not an "endpoint" config error. That proves dispatch ran.
         match &result {
@@ -479,11 +530,88 @@ mod tests {
         );
         let kh = empty_known_hosts();
         let tmp = tempfile::tempdir().unwrap();
-        let result = ActiveChain::from_chain_id(ChainId::Ethereum, &cfg, &kh, tmp.path());
+        let result = ActiveChain::from_chain_id(
+            ChainId::Ethereum,
+            &cfg,
+            &kh,
+            tmp.path(),
+            &Cancel::default(),
+        );
         assert!(
             matches!(result, Ok(ActiveChain::Ethereum(_, _))),
             "expected Ok(Ethereum)"
         );
+    }
+
+    #[test]
+    fn a_server_that_differs_from_the_pin_in_the_file_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut other = KnownHosts::default();
+        other.insert("h:1", "aa");
+        other.save(tmp.path()).unwrap();
+        let kh = empty_known_hosts();
+        let refused = pin_first_use(&kh, tmp.path(), "h:1".into(), "bb".into());
+        assert!(
+            matches!(&refused, Err(Error::TofuMismatch { pinned, .. }) if pinned == "aa"),
+            "{refused:?}"
+        );
+        assert!(pin_first_use(&kh, tmp.path(), "h:1".into(), "aa".into()).is_ok());
+        assert!(pin_first_use(&kh, tmp.path(), "i:1".into(), "bb".into()).is_ok());
+    }
+
+    #[test]
+    fn an_electrum_url_with_a_password_is_refused_without_showing_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        for url in [
+            "ssl://user:SECRET@127.0.0.1:1",
+            "tcp://user:SE/CRET@127.0.0.1:1",
+        ] {
+            let endpoint = Endpoint::Electrum {
+                url: url.into(),
+                tls: false,
+            };
+            let refused = electrum_connect(
+                &endpoint,
+                None,
+                &empty_known_hosts(),
+                tmp.path(),
+                &Cancel::default(),
+            );
+            let message = refused.err().expect(url).to_string();
+            assert!(message.contains("user name or password"), "{message}");
+            assert!(!message.contains("CRET"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_url_is_shown_as_its_host_alone() {
+        for (url, host) in [
+            ("https://mainnet.example/v3/KEY", "mainnet.example"),
+            ("http://user:KEY@node:8545?apikey=KEY", "node:8545"),
+            ("ssl://electrum.example:50002", "electrum.example:50002"),
+            ("node.example/KEY", "node.example"),
+        ] {
+            assert_eq!(url_host(url), host);
+        }
+    }
+
+    #[test]
+    fn monero_is_built_with_the_tor_proxy() {
+        let mut cfg = config_with_endpoint(
+            ChainId::Monero,
+            Endpoint::Lws {
+                url: "http://127.0.0.1:1".into(),
+            },
+        );
+        cfg.tor = TorConfig {
+            enabled: true,
+            socks5: "socks4://127.0.0.1:9050".into(),
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let kh = empty_known_hosts();
+        let built =
+            ActiveChain::from_chain_id(ChainId::Monero, &cfg, &kh, tmp.path(), &Cancel::default());
+        assert!(built.is_err(), "the proxy was not looked at");
     }
 
     #[test]
@@ -498,7 +626,8 @@ mod tests {
         // Ask for Bitcoin which has no endpoint in this config.
         let kh = empty_known_hosts();
         let tmp = tempfile::tempdir().unwrap();
-        let result = ActiveChain::from_chain_id(ChainId::Bitcoin, &cfg, &kh, tmp.path());
+        let result =
+            ActiveChain::from_chain_id(ChainId::Bitcoin, &cfg, &kh, tmp.path(), &Cancel::default());
         assert!(
             result.is_err(),
             "expected error for missing Bitcoin endpoint"

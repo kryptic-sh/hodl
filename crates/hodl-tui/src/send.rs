@@ -39,23 +39,24 @@ use hjkl_form::{
 };
 use hjkl_picker::{PickerAction, PickerEvent, PickerLogic};
 use hodl_chain_bitcoin::NetworkParams as BtcNetworkParams;
-use hodl_config::{AddressBook, Config, Contact, KnownHosts};
-use hodl_core::{Address, Amount, ChainId, FeeRate};
+use hodl_config::{AddressBook, Config, ConfigError, Contact, KnownHosts};
+use hodl_core::{Address, Amount, Cancel, CancelOnDrop, ChainId, FeeRate};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use tracing::debug;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use hodl_wallet::UnlockedWallet;
 
 use crate::active_chain::{ActiveChain, PreparedSend, SendOpts};
+use crate::broadcasts::{BroadcastOutcome, PendingBroadcast};
 use crate::help::{HelpAction, HelpOverlay};
 use crate::retry::{self, MAX_ATTEMPTS as MAX_SEND_ATTEMPTS};
-use crate::tofu_overlay::{TofuAction, TofuOverlay};
+use crate::tofu_overlay::{TofuAction, TofuOverlay, trust_new};
 
 // ── Field indices ──────────────────────────────────────────────────────────
 
@@ -228,7 +229,8 @@ where
 struct BroadcastPayload {
     chain: ChainId,
     config: Config,
-    seed: [u8; 64],
+    /// Wiped also when the build's result is dropped unread.
+    seed: Zeroizing<[u8; 64]>,
     account: u32,
     send_params: hodl_core::SendParams,
     prepared: PreparedSend,
@@ -267,31 +269,13 @@ enum BuildOutcome {
     },
 }
 
-/// Typed result returned by the broadcast worker thread over its channel.
-enum BroadcastOutcome {
-    Ok(String),
-    Err(String),
-    TofuMismatch {
-        host: String,
-        pinned: String,
-        presented: String,
-    },
-}
-
-/// After a TOFU prompt in the Send flow, which phase should the app resume?
-#[allow(dead_code)]
-enum TofuResumeAfter {
-    ToForm,
-}
-
 enum Phase {
     Form,
     /// Off-thread: estimate_fee + build_send. Carries the channel and an
     /// atomic attempt counter updated by the worker on each retry.
     Building(Receiver<BuildOutcome>, Arc<AtomicU32>),
-    /// Off-thread: sign_and_broadcast. Carries the channel and an atomic
-    /// attempt counter updated by the worker on each retry.
-    Broadcasting(Receiver<BroadcastOutcome>, Arc<AtomicU32>),
+    /// Off-thread: sign_and_broadcast.
+    Broadcasting(PendingBroadcast),
     /// Broadcast succeeded; hold TxId string.
     Result(String),
     /// Submit failed; error message.
@@ -299,8 +283,9 @@ enum Phase {
     /// TOFU cert mismatch detected — show remediation overlay.
     TofuPrompt {
         overlay: TofuOverlay,
-        #[allow(dead_code)]
-        resume: TofuResumeAfter,
+        /// Of the broadcast the mismatch stopped, if it was one: it stays
+        /// whatever the user answers.
+        warning: Option<String>,
     },
 }
 
@@ -313,9 +298,13 @@ pub struct SendState {
     config: Config,
     known_hosts: Arc<Mutex<KnownHosts>>,
     data_root: PathBuf,
-    book: AddressBook,
+    /// The contacts, or why they could not be read.
+    book: Result<AddressBook, ConfigError>,
     book_picker: Option<hjkl_picker::Picker>,
     flash: Option<String>,
+    /// Stops the build thread when the screen is left, so it does not go on
+    /// connecting. A broadcast has a flag of its own.
+    cancel: CancelOnDrop,
 }
 
 impl SendState {
@@ -327,10 +316,34 @@ impl SendState {
         known_hosts: Arc<Mutex<KnownHosts>>,
         data_root: PathBuf,
     ) -> Self {
-        let form = make_send_form(chain, total_balance_sats);
         let book_path =
             AddressBook::default_path().unwrap_or_else(|_| data_root.join("address_book.toml"));
-        let book = AddressBook::load(&book_path).unwrap_or_default();
+        let book = AddressBook::load(&book_path);
+        Self::with_book(
+            chain,
+            account,
+            total_balance_sats,
+            config,
+            known_hosts,
+            data_root,
+            book,
+        )
+    }
+
+    fn with_book(
+        chain: ChainId,
+        account: u32,
+        total_balance_sats: u64,
+        config: Config,
+        known_hosts: Arc<Mutex<KnownHosts>>,
+        data_root: PathBuf,
+        book: Result<AddressBook, ConfigError>,
+    ) -> Self {
+        let form = make_send_form(chain, total_balance_sats);
+        let flash = book.as_ref().err().map(|e| {
+            tracing::warn!("address book: {e}");
+            book_error(e)
+        });
         Self {
             chain,
             account,
@@ -342,33 +355,35 @@ impl SendState {
             data_root,
             book,
             book_picker: None,
-            flash: None,
+            flash,
+            cancel: CancelOnDrop::default(),
         }
     }
 
     #[cfg(test)]
     fn new_with_book(chain: ChainId, total_balance_sats: u64, book: AddressBook) -> Self {
-        let form = make_send_form(chain, total_balance_sats);
-        Self {
+        Self::with_book(
             chain,
-            account: 0,
+            0,
             total_balance_sats,
-            form,
-            phase: Phase::Form,
-            config: Config::default(),
-            known_hosts: Arc::new(Mutex::new(KnownHosts::default())),
-            data_root: PathBuf::from("/tmp"),
-            book,
-            book_picker: None,
-            flash: None,
-        }
+            Config::default(),
+            Arc::new(Mutex::new(KnownHosts::default())),
+            PathBuf::from("/tmp"),
+            Ok(book),
+        )
     }
 
     /// Open the address-book picker filtered to contacts matching `self.chain`.
     /// Sets `self.flash` and returns without opening if no matching contacts exist.
     fn open_book_picker(&mut self) {
-        let contacts: Vec<Contact> = self
-            .book
+        let book = match &self.book {
+            Ok(book) => book,
+            Err(e) => {
+                self.flash = Some(book_error(e));
+                return;
+            }
+        };
+        let contacts: Vec<Contact> = book
             .entries
             .iter()
             .filter(|c| c.chain == self.chain)
@@ -440,10 +455,52 @@ impl SendState {
 
     /// `true` while a background operation is in flight.
     pub fn is_busy(&self) -> bool {
-        matches!(
-            self.phase,
-            Phase::Building(_, _) | Phase::Broadcasting(_, _)
-        )
+        matches!(self.phase, Phase::Building(_, _) | Phase::Broadcasting(_))
+    }
+
+    /// Answer the TOFU prompt.
+    fn handle_tofu_key(&mut self, key: crossterm::event::KeyEvent) {
+        let Phase::TofuPrompt { overlay, warning } = &mut self.phase else {
+            return;
+        };
+        let action = overlay.handle_key(key);
+        if matches!(action, TofuAction::Nav | TofuAction::None) {
+            return;
+        }
+        let host = overlay.host().to_string();
+        let presented = overlay.presented().to_string();
+        let warning = warning.take();
+        if action == TofuAction::TrustNew {
+            let unsaved = trust_new(&self.known_hosts, &self.data_root, &host, &presented);
+            // No retry is offered for a transaction that may have been sent.
+            let retry = if warning.is_none() {
+                "; press Enter to retry"
+            } else {
+                ""
+            };
+            self.flash = Some(unsaved.unwrap_or_else(|| format!("pin updated for {host}{retry}")));
+            self.phase = warning.map_or(Phase::Form, Phase::Error);
+        } else {
+            let message = warning.unwrap_or_else(|| "TOFU mismatch — see logs".into());
+            self.phase = Phase::Error(message);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_broadcast(&mut self, broadcast: PendingBroadcast) {
+        self.phase = Phase::Broadcasting(broadcast);
+    }
+
+    /// The broadcast in progress, for the caller to follow once this screen is
+    /// left.
+    pub fn take_broadcast(&mut self) -> Option<PendingBroadcast> {
+        match std::mem::replace(&mut self.phase, Phase::Form) {
+            Phase::Broadcasting(broadcast) => Some(broadcast),
+            other => {
+                self.phase = other;
+                None
+            }
+        }
     }
 
     /// Poll in-flight channels. Returns `true` if the phase changed.
@@ -454,14 +511,7 @@ impl SendState {
                 match rx.try_recv() {
                     Ok(BuildOutcome::Ok(payload)) => {
                         // Build succeeded — kick off broadcast thread.
-                        let (tx, brx) = mpsc::channel();
-                        let bcast_attempt = Arc::new(AtomicU32::new(1));
-                        let bcast_attempt_worker = Arc::clone(&bcast_attempt);
-                        std::thread::spawn(move || {
-                            let result = broadcast_thread(*payload, bcast_attempt_worker);
-                            let _ = tx.send(result);
-                        });
-                        self.phase = Phase::Broadcasting(brx, bcast_attempt);
+                        self.phase = Phase::Broadcasting(start_broadcast(*payload));
                         true
                     }
                     Ok(BuildOutcome::Err(msg)) => {
@@ -475,7 +525,7 @@ impl SendState {
                     }) => {
                         self.phase = Phase::TofuPrompt {
                             overlay: TofuOverlay::new(host, pinned, presented),
-                            resume: TofuResumeAfter::ToForm,
+                            warning: None,
                         };
                         true
                     }
@@ -486,32 +536,26 @@ impl SendState {
                     Err(TryRecvError::Empty) => false,
                 }
             }
-            Phase::Broadcasting(rx, _attempt) => match rx.try_recv() {
-                Ok(BroadcastOutcome::Ok(txid)) => {
-                    self.phase = Phase::Result(txid);
-                    true
-                }
-                Ok(BroadcastOutcome::Err(msg)) => {
-                    self.phase = Phase::Error(msg);
-                    true
-                }
-                Ok(BroadcastOutcome::TofuMismatch {
-                    host,
-                    pinned,
-                    presented,
-                }) => {
-                    self.phase = Phase::TofuPrompt {
+            Phase::Broadcasting(broadcast) => {
+                let outcome = match broadcast.rx.try_recv() {
+                    Err(TryRecvError::Empty) => return false,
+                    outcome => outcome.ok(),
+                };
+                let report = broadcast.report(outcome.as_ref());
+                self.phase = match outcome {
+                    Some(BroadcastOutcome::Ok(txid)) => Phase::Result(txid),
+                    Some(BroadcastOutcome::TofuMismatch {
+                        host,
+                        pinned,
+                        presented,
+                    }) => Phase::TofuPrompt {
                         overlay: TofuOverlay::new(host, pinned, presented),
-                        resume: TofuResumeAfter::ToForm,
-                    };
-                    true
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.phase = Phase::Error("broadcast thread panicked — try again".into());
-                    true
-                }
-                Err(TryRecvError::Empty) => false,
-            },
+                        warning: Some(report),
+                    },
+                    _ => Phase::Error(report),
+                };
+                true
+            }
             _ => false,
         }
     }
@@ -542,7 +586,7 @@ impl SendState {
                     ]
                 }
             }
-            Phase::Building(_, _) | Phase::Broadcasting(_, _) | Phase::TofuPrompt { .. } => {
+            Phase::Building(_, _) | Phase::Broadcasting(_) | Phase::TofuPrompt { .. } => {
                 vec![
                     ("Ctrl+C / Ctrl+D".into(), "Quit".into()),
                     ("F1".into(), "Show this help".into()),
@@ -619,6 +663,7 @@ impl SendState {
         };
         let known_hosts = Arc::clone(&self.known_hosts);
         let data_root = self.data_root.clone();
+        let cancel = self.cancel.0.clone();
 
         let (tx, rx) = mpsc::channel();
         let build_attempt = Arc::new(AtomicU32::new(1));
@@ -640,6 +685,7 @@ impl SendState {
                 chain_cfg.gap_limit,
                 &known_hosts,
                 &data_root,
+                &cancel,
                 build_attempt_worker,
             );
             // Zeroize on every exit path, including TofuMismatch.
@@ -672,6 +718,7 @@ fn build_thread(
     gap_limit: u32,
     known_hosts: &Arc<Mutex<KnownHosts>>,
     data_root: &std::path::Path,
+    cancel: &Cancel,
     attempt_counter: Arc<AtomicU32>,
 ) -> BuildOutcome {
     debug!("build_thread for chain {:?}", chain);
@@ -690,6 +737,7 @@ fn build_thread(
             gap_limit,
             known_hosts,
             data_root,
+            cancel,
         ) {
             SendAttempt::Done(payload) => return BuildOutcome::Ok(Box::new(payload)),
             SendAttempt::Fatal(msg) => return BuildOutcome::Err(msg),
@@ -733,8 +781,9 @@ fn try_build_once(
     gap_limit: u32,
     known_hosts: &Arc<Mutex<KnownHosts>>,
     data_root: &std::path::Path,
+    cancel: &Cancel,
 ) -> SendAttempt<BroadcastPayload> {
-    let active = match ActiveChain::from_chain_id(chain, config, known_hosts, data_root) {
+    let active = match ActiveChain::from_chain_id(chain, config, known_hosts, data_root, cancel) {
         Ok(a) => a,
         Err(e) => return send_classify(chain, "connect", e),
     };
@@ -756,7 +805,7 @@ fn try_build_once(
         Ok(prepared) => SendAttempt::Done(BroadcastPayload {
             chain,
             config: config.clone(),
-            seed: *seed,
+            seed: Zeroizing::new(*seed),
             account,
             send_params,
             prepared,
@@ -764,6 +813,26 @@ fn try_build_once(
             data_root: data_root.to_path_buf(),
         }),
         Err(e) => send_classify(chain, "build", e),
+    }
+}
+
+/// Start the broadcast thread of a built transaction.
+fn start_broadcast(payload: BroadcastPayload) -> PendingBroadcast {
+    let (tx, rx) = mpsc::channel();
+    let chain = payload.chain;
+    let attempt = Arc::new(AtomicU32::new(1));
+    let attempt_worker = Arc::clone(&attempt);
+    let cancel = Cancel::default();
+    let cancel_worker = cancel.clone();
+    std::thread::spawn(move || {
+        let result = broadcast_thread(payload, &cancel_worker, attempt_worker);
+        let _ = tx.send(result);
+    });
+    PendingBroadcast {
+        chain,
+        rx,
+        attempt,
+        cancel,
     }
 }
 
@@ -785,6 +854,7 @@ fn try_build_once(
 /// new TofuMismatch exit path.
 fn broadcast_thread(
     mut payload: BroadcastPayload,
+    cancel: &Cancel,
     attempt_counter: Arc<AtomicU32>,
 ) -> BroadcastOutcome {
     debug!("broadcast_thread for chain {:?}", payload.chain);
@@ -801,6 +871,7 @@ fn broadcast_thread(
         &payload.config,
         &payload.known_hosts,
         &payload.data_root,
+        cancel,
     ) {
         Ok(a) => a,
         Err(e) => {
@@ -850,6 +921,7 @@ fn broadcast_thread(
             &payload.config,
             &payload.known_hosts,
             &payload.data_root,
+            cancel,
         ) {
             Ok(a) => a,
             Err(e) => match send_classify(payload.chain, "connect", e) {
@@ -923,6 +995,10 @@ fn send_classify(
             presented,
         },
     }
+}
+
+fn book_error(e: &ConfigError) -> String {
+    format!("address book could not be read: {e}")
 }
 
 // ── Form builder ───────────────────────────────────────────────────────────
@@ -1041,40 +1117,8 @@ where
                 }
 
                 // TOFU prompt: route keys to the overlay, handle resolution.
-                if let Phase::TofuPrompt { overlay, .. } = &mut state.phase {
-                    let action = overlay.handle_key(k);
-                    match action {
-                        TofuAction::TrustNew => {
-                            // Extract host + presented from the overlay before
-                            // we replace state.phase.
-                            let (host, presented) =
-                                if let Phase::TofuPrompt { overlay, .. } = &state.phase {
-                                    (overlay.host().to_string(), overlay.presented().to_string())
-                                } else {
-                                    unreachable!()
-                                };
-                            // Update the shared KnownHosts store — poison-recovery.
-                            {
-                                let mut kh = match state.known_hosts.lock() {
-                                    Ok(g) => g,
-                                    Err(p) => p.into_inner(),
-                                };
-                                kh.insert(host.clone(), presented);
-                                if let Err(e) = kh.save(&state.data_root) {
-                                    tracing::warn!(
-                                        "save known_hosts after Trust new for {host}: {e}"
-                                    );
-                                }
-                            }
-                            state.flash =
-                                Some(format!("pin updated for {host}; press Enter to retry"));
-                            state.phase = Phase::Form;
-                        }
-                        TofuAction::StayPinned | TofuAction::Abort => {
-                            state.phase = Phase::Error("TOFU mismatch — see logs".into());
-                        }
-                        TofuAction::Nav | TofuAction::None => {}
-                    }
+                if matches!(state.phase, Phase::TofuPrompt { .. }) {
+                    state.handle_tofu_key(k);
                     continue;
                 }
 
@@ -1153,15 +1197,24 @@ pub fn draw(f: &mut ratatui::Frame, state: &mut SendState) {
     // need without holding a borrow on `state` across `draw_form_phase`.
     if matches!(state.phase, Phase::TofuPrompt { .. }) {
         draw_form_phase(f, area, state);
-        if let Phase::TofuPrompt { overlay, .. } = &state.phase {
+        if let Phase::TofuPrompt { overlay, warning } = &state.phase {
             overlay.draw(f, area);
+            // On screen as long as the prompt is: Ctrl+C leaves from here too.
+            if let Some(warning) = warning {
+                let top = Rect::new(area.x, area.y, area.width, area.height.min(4));
+                let text = Paragraph::new(warning.as_str())
+                    .style(Style::default().fg(Color::Yellow))
+                    .wrap(Wrap { trim: true });
+                f.render_widget(Clear, top);
+                f.render_widget(text, top);
+            }
         }
         return;
     }
     match &state.phase {
         Phase::Result(txid) => draw_result(f, area, txid.clone()),
         Phase::Error(msg) => draw_error(f, area, msg.clone(), state),
-        Phase::Building(_, _) | Phase::Broadcasting(_, _) => draw_busy(f, area, state),
+        Phase::Building(_, _) | Phase::Broadcasting(_) => draw_busy(f, area, state),
         Phase::Form => draw_form_phase(f, area, state),
         Phase::TofuPrompt { .. } => unreachable!(),
     }
@@ -1182,7 +1235,11 @@ fn draw_form_phase(f: &mut ratatui::Frame, area: Rect, state: &mut SendState) {
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(2)])
+        .constraints([
+            Constraint::Min(1),
+            // A message can be a path and a reason: give it room to wrap.
+            Constraint::Length(if state.flash.is_some() { 4 } else { 2 }),
+        ])
         .split(inner);
 
     let result = draw_form(f, chunks[0], &mut state.form, &FormPalette::dark());
@@ -1206,7 +1263,9 @@ fn draw_form_phase(f: &mut ratatui::Frame, area: Rect, state: &mut SendState) {
             Style::default().fg(Color::DarkGray),
         ))
     };
-    let p = Paragraph::new(hint_content).alignment(Alignment::Center);
+    let p = Paragraph::new(hint_content)
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true });
     f.render_widget(p, chunks[1]);
 
     if state.book_picker.is_some() {
@@ -1269,7 +1328,7 @@ fn draw_book_picker_overlay(f: &mut ratatui::Frame, area: Rect, state: &mut Send
 fn draw_busy(f: &mut ratatui::Frame, area: Rect, state: &mut SendState) {
     let (base_label, attempt) = match &state.phase {
         Phase::Building(_, a) => ("building…", a.load(Ordering::Relaxed)),
-        Phase::Broadcasting(_, a) => ("broadcasting…", a.load(Ordering::Relaxed)),
+        Phase::Broadcasting(b) => ("broadcasting…", b.attempt.load(Ordering::Relaxed)),
         _ => return,
     };
     let attempt_suffix = if attempt > 1 {
@@ -1351,9 +1410,14 @@ fn draw_error(f: &mut ratatui::Frame, area: Rect, msg: String, state: &mut SendS
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    // Room for a wrapped message, and the blank lines and hint around it.
+    let message_rows = msg.chars().count() / usize::from(inner.width.max(1)) + 2;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(4), Constraint::Min(1)])
+        .constraints([
+            Constraint::Length(message_rows.min(8) as u16 + 3),
+            Constraint::Min(1),
+        ])
         .split(inner);
 
     let error_lines = vec![
@@ -1368,7 +1432,9 @@ fn draw_error(f: &mut ratatui::Frame, area: Rect, msg: String, state: &mut SendS
             Style::default().fg(Color::DarkGray),
         )),
     ];
-    let p = Paragraph::new(error_lines).alignment(Alignment::Center);
+    let p = Paragraph::new(error_lines)
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true });
     f.render_widget(p, chunks[0]);
 
     let result = draw_form(f, chunks[1], &mut state.form, &FormPalette::dark());
@@ -1448,6 +1514,7 @@ impl PickerLogic for ContactPickerSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broadcasts::LeftBroadcasts;
 
     #[test]
     fn validate_recipient_rejects_empty() {
@@ -1690,6 +1757,236 @@ mod tests {
         );
         let flash = state.flash.as_ref().unwrap();
         assert!(flash.contains("Litecoin"), "flash names the chain");
+    }
+
+    #[test]
+    fn book_picker_says_why_an_unreadable_book_has_no_contacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("address_book.toml");
+        std::fs::write(&path, "[[entries]\n").unwrap();
+        let mut state = SendState::with_book(
+            ChainId::Bitcoin,
+            0,
+            1_000_000,
+            Config::default(),
+            Arc::new(Mutex::new(KnownHosts::default())),
+            dir.path().to_path_buf(),
+            AddressBook::load(&path),
+        );
+        let shown = |state: &SendState| {
+            state
+                .flash
+                .as_deref()
+                .is_some_and(|f| f.starts_with("address book could not be read"))
+        };
+        assert!(shown(&state), "on opening the screen");
+        state.flash = None;
+        state.open_book_picker();
+        assert!(state.book_picker.is_none());
+        assert!(shown(&state), "on opening the picker");
+    }
+
+    #[test]
+    fn leaving_the_send_screen_cancels_its_workers() {
+        let state = SendState::new_with_book(ChainId::Bitcoin, 1_000_000, make_book());
+        let worker = state.cancel.0.clone();
+        assert!(worker.check().is_ok());
+        drop(state);
+        assert!(worker.check().is_err());
+    }
+
+    /// A JSON-RPC node that answers its requests with `replies` in turn, the
+    /// last one from then on, and the first only once released. It reports each
+    /// request it has read.
+    fn fake_node(replies: &'static [&'static str]) -> (String, Receiver<()>, mpsc::Sender<()>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (seen_tx, seen) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut released = Some(released);
+            for (n, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.unwrap();
+                let mut request = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    request.read_line(&mut line).unwrap();
+                    let line = line.trim().to_ascii_lowercase();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                request.read_exact(&mut vec![0; length]).unwrap();
+                let _ = seen_tx.send(());
+                if let Some(released) = released.take() {
+                    let _ = released.recv();
+                }
+                let reply = replies[n.min(replies.len() - 1)];
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+        });
+        (url, seen, release)
+    }
+
+    fn ethereum_payload(url: String, data_root: &std::path::Path) -> BroadcastPayload {
+        let chain = ChainId::Ethereum;
+        let mut config = Config::default();
+        config.chains.insert(
+            chain,
+            hodl_config::ChainConfig {
+                endpoints: vec![hodl_config::Endpoint::JsonRpc { url }],
+                ..Default::default()
+            },
+        );
+        let unsigned = format!(
+            r#"{{"chain_id":1,"nonce":0,"max_priority_fee_per_gas":1,"max_fee_per_gas":1,"gas_limit":21000,"to":{:?},"value_wei":1,"data":[],"access_list":[]}}"#,
+            [0u8; 20]
+        );
+        BroadcastPayload {
+            chain,
+            config,
+            seed: Zeroizing::new([7; 64]),
+            account: 0,
+            send_params: hodl_core::SendParams {
+                from: Address::new(String::new(), chain),
+                to: Address::new(String::new(), chain),
+                amount: Amount::from_atoms(1, chain),
+                fee: FeeRate::SatsPerVbyte { sats: 1, chain },
+            },
+            prepared: PreparedSend::Ethereum {
+                unsigned: hodl_core::UnsignedTx {
+                    chain,
+                    raw: unsigned.into_bytes(),
+                },
+            },
+            known_hosts: Arc::new(Mutex::new(KnownHosts::default())),
+            data_root: data_root.to_path_buf(),
+        }
+    }
+
+    const REFUSED: &str = r#"{"jsonrpc":"2.0","id":1,"error":"refused"}"#;
+    const ACCEPTED: &str = r#"{"jsonrpc":"2.0","id":1,"result":"0xabc"}"#;
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// A Send screen whose broadcast the node holds until released.
+    fn broadcasting(
+        replies: &'static [&'static str],
+    ) -> (SendState, mpsc::Sender<()>, tempfile::TempDir) {
+        let (url, seen, release) = fake_node(replies);
+        let data_root = tempfile::tempdir().unwrap();
+        let mut state = SendState::new_with_book(ChainId::Ethereum, 1, make_book());
+        let (tx, rx) = mpsc::channel();
+        let payload = ethereum_payload(url, data_root.path());
+        tx.send(BuildOutcome::Ok(Box::new(payload))).unwrap();
+        state.phase = Phase::Building(rx, Arc::default());
+        assert!(state.poll());
+        seen.recv_timeout(WAIT).unwrap();
+        (state, release, data_root)
+    }
+
+    fn until(mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + WAIT;
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn screen_of(state: &mut SendState) -> String {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        terminal.draw(|f| draw(f, state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        buffer.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    /// The node refuses the first attempt: a retry that leaving had stopped
+    /// would never get its transaction id.
+    #[test]
+    fn a_broadcast_left_behind_is_retried_and_reported() {
+        let (mut state, release, _data_root) = broadcasting(&[REFUSED, ACCEPTED]);
+        let mut left = LeftBroadcasts::default();
+        left.follow(state.take_broadcast().expect("a broadcast to follow"));
+        drop(state);
+        release.send(()).unwrap();
+        until(|| {
+            left.poll();
+            !left.is_waiting()
+        });
+        assert_eq!(
+            left.notice().expect("an outcome"),
+            format!(
+                "{} transaction sent: 0xabc",
+                ChainId::Ethereum.display_name()
+            )
+        );
+    }
+
+    #[test]
+    fn a_failed_broadcast_warns_before_another_send() {
+        let (mut state, release, _data_root) = broadcasting(&[REFUSED]);
+        release.send(()).unwrap();
+        until(|| {
+            state.poll();
+            !state.is_busy()
+        });
+        let Phase::Error(message) = &state.phase else {
+            panic!("not an error");
+        };
+        assert!(
+            message.contains(&format!("all {MAX_SEND_ATTEMPTS} endpoints failed")),
+            "{message}"
+        );
+        let screen = screen_of(&mut state);
+        assert!(screen.contains("check before sending again"), "{screen}");
+    }
+
+    #[test]
+    fn every_answer_to_a_broadcast_mismatch_keeps_the_warning() {
+        for answer in ['t', 's', 'a'] {
+            let data_root = tempfile::tempdir().unwrap();
+            let mut state = SendState::new_with_book(ChainId::Bitcoin, 1, make_book());
+            state.data_root = data_root.path().to_path_buf();
+            let (tx, broadcast) = crate::broadcasts::pending(ChainId::Bitcoin);
+            state.set_broadcast(broadcast);
+            tx.send(BroadcastOutcome::TofuMismatch {
+                host: "h:1".into(),
+                pinned: "aa".into(),
+                presented: "bb".into(),
+            })
+            .unwrap();
+            assert!(state.poll());
+            let prompt = screen_of(&mut state);
+            assert!(prompt.contains("check before sending again"), "{prompt}");
+
+            state.handle_tofu_key(KeyCode::Char(answer).into());
+            let after = screen_of(&mut state);
+            assert!(after.contains("check before sending again"), "{after}");
+            assert!(!after.contains("press Enter to retry"), "{after}");
+            let flash = state.flash.unwrap_or_default();
+            assert!(!flash.contains("retry"), "{flash}");
+        }
+    }
+
+    #[test]
+    fn a_long_message_wraps_instead_of_being_cut() {
+        let mut state = SendState::new_with_book(ChainId::Bitcoin, 1_000_000, make_book());
+        state.flash = Some(format!("{}END", "word ".repeat(40)));
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        terminal.draw(|f| draw(f, &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = buffer.content().iter().map(|c| c.symbol()).collect();
+        assert!(screen.contains("END"), "{screen}");
     }
 
     #[test]

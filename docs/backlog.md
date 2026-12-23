@@ -100,37 +100,36 @@ is unreleased.
   offers it on every chain, `start_build` drops the typed rate, and the send
   pays the Normal estimate without a word.
 
+## Sends on Ethereum and BSC fail (found at the 0.8.0 review, 2026-12-23)
+
+Read from the code, not run; 0.7.1 has it too. The 0.8.0 changelog lists it
+under Known limitations, so the fix, meant for 0.8.1, also updates that list.
+
+- `SendState::start_build` (`crates/hodl-tui/src/send.rs`) leaves
+  `SendParams::from` empty, and `EthereumChain::build_tx`
+  (`crates/hodl-chain-ethereum/src/chain.rs`) passes it to
+  `eth_getTransactionCount` and `eth_estimateGas`. A node refuses `""`, so every
+  attempt fails before signing. Fix: set `from` to the account's address
+  (`ActiveChain::derive(seed, account, 0)`) in `try_build_once`, with a test
+  against a fake node that checks which sender it is asked about. No send gets
+  past that call today, so prove the whole send on a test network too.
+
+## Electrum sockets have no timeouts (found at the 0.8.0 review, 2026-12-23)
+
+Read from the code, not run. `ElectrumClient`
+(`crates/hodl-chain-bitcoin/src/electrum.rs`) sets no read or write timeout, so
+a server that stops answering blocks its worker for good: `Cancel` is only
+checked between requests. A broadcast thread stuck while connecting to sign
+keeps its copy of the seed, past a lock too, until the process ends. Fix:
+timeouts on every socket, the SOCKS5 and TLS handshakes included, tested with a
+server that never replies.
+
 ## Shift-Tab does nothing in the forms
 
 `to_input` in `crates/hodl-tui/src/keys.rs` does not map `KeyCode::BackTab`,
 which crossterm sends for Shift-Tab, so it reaches `hjkl_form` as `Key::Null`.
 The form moves focus back on `Key::Tab` with `shift` set. Found by reading
 (2026-12-22), not by running it.
-
-## A config file that fails to parse is silently ignored
-
-Found by reading (2026-12-23), not run. In `v0.7.1` and on `release/v0.8.0` too.
-
-- `load_config` in `crates/hodl-tui/src/app.rs` and
-  `splash_enabled_from_data_root` in `crates/hodl-tui/src/lib.rs` call
-  `Config::load(..).unwrap_or_default()`, so one parse error drops every user
-  setting. Nothing is shown or logged.
-- Effect: Tor goes off and custom endpoints give way to the public defaults.
-  Unlocking scans at once, so the user's IP and addresses go to the public
-  servers without Tor.
-- Saving in Settings then overwrites the user's file with those defaults and
-  whatever the form holds (`SettingsState::try_save`).
-- Triggers include `[[chains.bsc_mainnet.tokens]]`, a `[tor]` table with only
-  `enabled` (the fields of `TorConfig` have no serde default), and any other
-  parse error, such as a syntax slip or a mistyped chain name. A mistyped
-  optional key is ignored instead, so `[torr]` also leaves Tor off without a
-  message; reporting parse errors does not cover that.
-- The `TokenSpec` doc comment in `crates/hodl-config/src/config.rs` gives that
-  `bsc_mainnet` key; the accepted one is `bsc-mainnet`. The changelog entry for
-  token balances writes `[chains.bsc_mainnet.tokens]`, which fails even with the
-  right chain name, as `tokens` is an array.
-- To decide: refuse to start, or run on the defaults and show the error. The doc
-  comment needs fixing either way.
 
 ## The scan-cache key is copied by value and not wiped
 

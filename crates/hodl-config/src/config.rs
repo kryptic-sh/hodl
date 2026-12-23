@@ -1,16 +1,21 @@
 //! Config structs and TOML loader.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use hodl_core::ChainId;
+use hodl_core::proxy::parse_socks5_url;
 
 use crate::error::ConfigError;
+use crate::file::load_toml;
 
 /// Endpoint variant for a chain backend.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Endpoint {
     Electrum { url: String, tls: bool },
@@ -18,10 +23,66 @@ pub enum Endpoint {
     Lws { url: String },
 }
 
+/// An endpoint table as written. A derived, internally tagged [`Endpoint`]
+/// would buffer it, and an error would lose the line of the key at fault.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEndpoint {
+    kind: EndpointKind,
+    url: String,
+    tls: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum EndpointKind {
+    Electrum,
+    JsonRpc,
+    Lws,
+}
+
+impl<'de> Deserialize<'de> for Endpoint {
+    fn deserialize<D>(de: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        de.deserialize_map(EndpointVisitor)
+    }
+}
+
+/// The checks across keys run inside `visit_map`, where `toml` still knows
+/// which table failed them.
+struct EndpointVisitor;
+
+impl<'de> Visitor<'de> for EndpointVisitor {
+    type Value = Endpoint;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an endpoint table")
+    }
+
+    fn visit_map<A>(self, map: A) -> Result<Endpoint, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let raw = RawEndpoint::deserialize(MapAccessDeserializer::new(map))?;
+        let url = raw.url;
+        match (raw.kind, raw.tls) {
+            (EndpointKind::Electrum, Some(tls)) => Ok(Endpoint::Electrum { url, tls }),
+            (EndpointKind::Electrum, None) => Err(A::Error::missing_field("tls")),
+            (EndpointKind::JsonRpc, None) => Ok(Endpoint::JsonRpc { url }),
+            (EndpointKind::Lws, None) => Ok(Endpoint::Lws { url }),
+            (_, Some(_)) => Err(A::Error::custom(
+                "unknown field `tls`: only an electrum endpoint takes it",
+            )),
+        }
+    }
+}
+
 /// ERC-20 / BEP-20 token specification for per-chain balance reads.
 ///
 /// Configure under `[[chains.ethereum.tokens]]` or
-/// `[[chains.bsc_mainnet.tokens]]` in `~/.config/hodl/config.toml`.
+/// `[[chains.bsc-mainnet.tokens]]` in `~/.config/hodl/config.toml`.
 ///
 /// ```toml
 /// [[chains.ethereum.tokens]]
@@ -30,6 +91,7 @@ pub enum Endpoint {
 /// decimals = 6
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TokenSpec {
     /// Lower-case `0x…` 40-hex-char contract address.
     pub address: String,
@@ -41,6 +103,7 @@ pub struct TokenSpec {
 
 /// Per-chain configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChainConfig {
     #[serde(default)]
     pub endpoints: Vec<Endpoint>,
@@ -68,22 +131,63 @@ fn default_gap_limit() -> u32 {
 
 /// Tor proxy config.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawTor")]
 pub struct TorConfig {
     pub enabled: bool,
     pub socks5: String,
+}
+
+/// A `[tor]` table as written, before the check across its keys.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTor {
+    enabled: bool,
+    #[serde(default = "default_socks5", deserialize_with = "deserialize_socks5")]
+    socks5: String,
+}
+
+impl TryFrom<RawTor> for TorConfig {
+    type Error = hodl_core::Error;
+
+    fn try_from(RawTor { enabled, socks5 }: RawTor) -> Result<Self, Self::Error> {
+        if enabled {
+            parse_socks5_url(&socks5)?;
+        }
+        Ok(TorConfig { enabled, socks5 })
+    }
+}
+
+/// Refuse a proxy hodl cannot use: a file that names one stops the start
+/// instead of every connection failing later. An empty value names none, and
+/// [`TorConfig`] refuses it when Tor is on.
+fn deserialize_socks5<'de, D>(de: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let url = String::deserialize(de)?;
+    if !url.is_empty() {
+        parse_socks5_url(&url).map_err(D::Error::custom)?;
+    }
+    Ok(url)
+}
+
+/// Tor's own SOCKS port.
+fn default_socks5() -> String {
+    "socks5://127.0.0.1:9050".to_string()
 }
 
 impl Default for TorConfig {
     fn default() -> Self {
         TorConfig {
             enabled: false,
-            socks5: "socks5://127.0.0.1:9050".to_string(),
+            socks5: default_socks5(),
         }
     }
 }
 
 /// Idle auto-lock config.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LockConfig {
     pub idle_timeout_secs: u64,
 }
@@ -98,6 +202,7 @@ impl Default for LockConfig {
 
 /// UI behaviour config.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UiConfig {
     /// Show the splash animation at TUI launch. Default: true.
     pub splash: bool,
@@ -146,6 +251,7 @@ pub enum KdfPreset {
 /// Example: writing only `[chains.bitcoin] endpoints = [...]` keeps DOGE,
 /// LTC, BCH, Navio, and BTC-testnet on their defaults; only BTC is replaced.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default, deserialize_with = "deserialize_chains")]
     pub chains: HashMap<ChainId, ChainConfig>,
@@ -261,7 +367,8 @@ impl Config {
     }
 
     /// Load config from `path`. Returns `Config::default()` if the file does
-    /// not exist. Never writes to disk.
+    /// not exist, and an error if it is there and does not load. Never writes
+    /// to disk.
     ///
     /// User overrides merge **per chain key** over the curated defaults: any
     /// `[chains.X]` block the user provides fully replaces the default for
@@ -269,24 +376,7 @@ impl Config {
     /// (`tor`, `lock`, `kdf`) work normally — present overrides default,
     /// absent uses the default value.
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
-        if !path.exists() {
-            return Ok(Config::default());
-        }
-        let src = std::fs::read_to_string(path).map_err(|e| ConfigError::Io {
-            path: path.to_path_buf(),
-            source: e,
-        })?;
-        let mut user: Config = toml::from_str(&src).map_err(|e| {
-            let span = e.span().unwrap_or(0..0);
-            let (line, col, snippet) = locate(&src, span.start);
-            ConfigError::Parse {
-                path: path.to_path_buf(),
-                line,
-                col,
-                message: e.message().to_string(),
-                snippet,
-            }
-        })?;
+        let mut user: Config = load_toml(path)?;
         // Per-chain merge: any chain the user did NOT override gets its
         // curated default. Chains the user did override keep the user's
         // value, untouched.
@@ -299,10 +389,8 @@ impl Config {
 
 /// Chain keys that named a chain hodl used to support.
 ///
-/// A key here is dropped with a warning instead of failing the load. `hodl`
-/// loads its config with `unwrap_or_default()`, so a hard parse error would
-/// silently discard every *other* setting the user has — their Tor toggle,
-/// lock timeout, KDF preset and custom endpoints — over one obsolete block.
+/// A key here is dropped with a warning instead of failing the load, so a file
+/// an earlier release accepted still starts hodl after the chain is gone.
 /// Any key that is neither current nor listed here is still an error, so a
 /// typo'd chain name is reported rather than quietly ignored.
 pub(crate) const LEGACY_CHAIN_KEYS: &[&str] = &[
@@ -311,6 +399,9 @@ pub(crate) const LEGACY_CHAIN_KEYS: &[&str] = &[
     // rather than carried over; `load`'s per-chain merge then supplies the
     // curated Navio default.
     "nav-coin",
+    // Accepted by 0.2.0 only.
+    "bitcoin-sv",
+    "e-cash",
 ];
 
 /// A `[chains.*]` table key: either a live chain or a retired name.
@@ -333,7 +424,7 @@ impl<'de> Deserialize<'de> for ChainKey {
     where
         D: serde::Deserializer<'de>,
     {
-        use serde::de::{Error as _, IntoDeserializer};
+        use serde::de::IntoDeserializer;
 
         let name = String::deserialize(de)?;
         let parsed: Result<ChainId, serde::de::value::Error> =
@@ -364,19 +455,6 @@ where
         }
     }
     Ok(out)
-}
-
-/// Extract (1-based line, 1-based col, snippet) from a byte offset in `src`.
-fn locate(src: &str, offset: usize) -> (usize, usize, String) {
-    let before = &src[..offset.min(src.len())];
-    let line = before.lines().count().max(1);
-    let col = before.rfind('\n').map(|p| offset - p).unwrap_or(offset + 1);
-    let snippet = src
-        .lines()
-        .nth(line.saturating_sub(1))
-        .unwrap_or("")
-        .to_string();
-    (line, col, snippet)
 }
 
 #[cfg(test)]
@@ -601,10 +679,9 @@ endpoints = []
     /// The reported line must be the bad key's own, not some other stanza's.
     ///
     /// `Config::load` turns the serde span into `ConfigError::Parse { line,
-    /// col, snippet }`, so a lost span points the user at valid config and
-    /// shows them the wrong snippet. Collecting the table as
-    /// `HashMap<String, _>` and converting keys afterwards does exactly that,
-    /// which is why the key type carries its own `Deserialize`.
+    /// col }`, so a lost span points the user at valid config. Collecting the
+    /// table as `HashMap<String, _>` and converting keys afterwards does exactly
+    /// that, which is why the key type carries its own `Deserialize`.
     #[test]
     fn unknown_chain_key_error_points_at_the_bad_key() {
         let tmp = tempfile::tempdir().unwrap();
@@ -613,11 +690,8 @@ endpoints = []
         std::fs::write(&path, src).unwrap();
 
         match Config::load(&path).expect_err("unknown chain key must fail") {
-            ConfigError::Parse { line, snippet, .. } => {
-                assert_eq!(
-                    snippet, "[chains.not-a-real-chain]",
-                    "snippet must show the offending key, got {snippet:?} at line {line}"
-                );
+            ConfigError::Parse { line, .. } => {
+                assert_eq!(line, 9, "the line must be the offending key's");
             }
             other => panic!("expected a Parse error, got {other:?}"),
         }
@@ -641,6 +715,210 @@ gap_limit = 10
             msg.contains("not-a-real-chain") || msg.contains("unknown"),
             "error message should mention the bad key: {msg}"
         );
+    }
+
+    #[test]
+    fn an_unknown_key_or_table_is_refused_where_it_stands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        for (src, bad_line) in [
+            ("kfd = \"paranoid\"\n", 1),
+            ("[torr]\nenabled = true\n", 1),
+            ("[tor]\nenabled = true\nsock5 = \"x\"\n", 3),
+            ("[lock]\nidle_timeout_secs = 60\nidle_timout = 1\n", 3),
+            ("[ui]\nsplash = true\nsplsh = false\n", 3),
+            ("[chains.bitcoin]\ngap_limt = 5\n", 2),
+            // A mistake in a second endpoint.
+            (
+                "[[chains.bitcoin.endpoints]]\nkind = \"electrum\"\n\
+                 url = \"ssl://a:1\"\ntls = true\n\
+                 [[chains.bitcoin.endpoints]]\nkind = \"electrum\"\n\
+                 url = \"ssl://b:1\"\ntls = true\nsocks = 1\n",
+                9,
+            ),
+            // A missing `tls`: the table's header is named.
+            (
+                "[[chains.bitcoin.endpoints]]\nkind = \"electrum\"\n\
+                 url = \"ssl://a:1\"\ntls = true\n\
+                 [[chains.bitcoin.endpoints]]\nkind = \"electrum\"\n\
+                 url = \"ssl://b:1\"\n",
+                5,
+            ),
+            // An unknown kind: its own line.
+            (
+                "[[chains.bitcoin.endpoints]]\nkind = \"electrum\"\n\
+                 url = \"ssl://a:1\"\ntls = true\n\
+                 [[chains.bitcoin.endpoints]]\nkind = \"electrm\"\n\
+                 url = \"ssl://b:1\"\n",
+                6,
+            ),
+            // `tls` belongs to electrum: the table's header is named.
+            (
+                "[[chains.ethereum.endpoints]]\nkind = \"json-rpc\"\n\
+                 url = \"http://a\"\n\
+                 [[chains.ethereum.endpoints]]\nkind = \"json-rpc\"\n\
+                 url = \"http://b\"\ntls = true\n",
+                4,
+            ),
+            (
+                "[[chains.ethereum.tokens]]\naddress = \"0x0\"\n\
+                 symbol = \"X\"\ndecimals = 6\ndecimal = 6\n",
+                5,
+            ),
+        ] {
+            std::fs::write(&path, src).unwrap();
+            match Config::load(&path) {
+                Err(ConfigError::Parse { line, .. }) => {
+                    assert_eq!(line, bad_line, "{src:?}");
+                }
+                other => panic!("{src:?} must be refused, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_proxy_that_is_not_socks5_is_refused_without_its_password() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        for url in [
+            "socks4://user:SECRET@127.0.0.1:9050",
+            "http://user:SECRET@127.0.0.1:9050",
+            "127.0.0.1:9050",
+            "socks5://user:SECRET@127.0.0.1",
+        ] {
+            std::fs::write(
+                &path,
+                format!("[tor]\nenabled = true\nsocks5 = \"{url}\"\n"),
+            )
+            .unwrap();
+            match Config::load(&path) {
+                Err(ConfigError::Parse { line, message, .. }) => {
+                    assert_eq!(line, 3, "{url}");
+                    assert!(message.contains("socks5://"), "{message}");
+                    assert!(!message.contains("SECRET"), "{message}");
+                }
+                other => panic!("{url} must be refused, got {other:?}"),
+            }
+        }
+        std::fs::write(
+            &path,
+            "[tor]\nenabled = true\nsocks5 = \"socks5h://[::1]:9050\"\n",
+        )
+        .unwrap();
+        assert!(Config::load(&path).is_ok());
+    }
+
+    #[test]
+    fn every_endpoint_kind_survives_a_round_trip() {
+        let mut cfg = Config::default();
+        let url = || "http://a:1".to_string();
+        cfg.chains.insert(
+            ChainId::Ethereum,
+            ChainConfig {
+                endpoints: vec![
+                    Endpoint::Electrum {
+                        url: url(),
+                        tls: true,
+                    },
+                    Endpoint::JsonRpc { url: url() },
+                    Endpoint::Lws { url: url() },
+                ],
+                ..ChainConfig::default()
+            },
+        );
+        let written = toml::to_string_pretty(&cfg).expect("serialize");
+        let back: Config = toml::from_str(&written).expect("deserialize");
+        assert_eq!(cfg, back);
+    }
+
+    /// A wrong value can be a URL with an API key in it, or an address.
+    #[test]
+    fn a_wrong_value_is_not_repeated_in_the_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        for src in [
+            "kdf = \"SECRET\"\n",
+            "[chains.SECRET]\n",
+            "[[chains.bitcoin.endpoints]]\nkind = \"SECRET\"\nurl = \"x\"\n",
+            "[lock]\nidle_timeout_secs = \"SECRET\"\n",
+        ] {
+            std::fs::write(&path, src).unwrap();
+            let message = Config::load(&path).expect_err(src).to_string();
+            assert!(!message.contains("SECRET"), "{message}");
+        }
+    }
+
+    #[test]
+    fn an_empty_proxy_is_accepted_only_while_tor_is_off() {
+        let off: Config = toml::from_str("[tor]\nenabled = false\nsocks5 = \"\"\n").expect("off");
+        assert_eq!(off.tor.socks5, "");
+        let on = toml::from_str::<Config>("[tor]\nenabled = true\nsocks5 = \"\"\n");
+        assert!(on.expect_err("on").to_string().contains("tor.socks5"));
+    }
+
+    #[test]
+    fn tor_with_only_enabled_uses_the_default_proxy() {
+        let cfg: Config = toml::from_str("[tor]\nenabled = true\n").expect("parse");
+        assert!(cfg.tor.enabled);
+        assert_eq!(cfg.tor.socks5, TorConfig::default().socks5);
+    }
+
+    /// A proxy address alone must not load as "Tor off".
+    #[test]
+    fn tor_without_enabled_is_refused() {
+        let src = "[tor]\nsocks5 = \"socks5://127.0.0.1:9050\"\n";
+        assert!(toml::from_str::<Config>(src).is_err());
+    }
+
+    #[test]
+    fn chain_keys_of_earlier_releases_still_load() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[chains.bitcoin-sv]\ngap_limit = 3\n\n[chains.e-cash]\n\n[tor]\nenabled = true\n",
+        )
+        .unwrap();
+        let cfg = Config::load(&path).expect("load");
+        assert!(cfg.tor.enabled);
+        assert_eq!(cfg.chains, Config::default().chains);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_is_not_a_missing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::os::unix::fs::symlink(tmp.path().join("gone.toml"), &path).unwrap();
+        assert!(matches!(Config::load(&path), Err(ConfigError::Io { .. })));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_above_the_file_is_not_a_missing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("hodl");
+        std::os::unix::fs::symlink(tmp.path().join("unmounted"), &dir).unwrap();
+        let path = dir.join("config.toml");
+        assert!(matches!(Config::load(&path), Err(ConfigError::Io { .. })));
+    }
+
+    /// Every table header the `TokenSpec` docs name must load.
+    #[test]
+    fn the_documented_token_tables_parse() {
+        let docs = include_str!("config.rs")
+            .split("pub struct TokenSpec")
+            .next()
+            .unwrap();
+        let headers: Vec<&str> = docs
+            .split('`')
+            .filter(|s| s.starts_with("[[chains.") && s.ends_with(".tokens]]"))
+            .collect();
+        assert!(!headers.is_empty(), "the docs name no token table");
+        for header in headers {
+            let src = format!("{header}\naddress = \"0x0\"\nsymbol = \"X\"\ndecimals = 6\n");
+            toml::from_str::<Config>(&src).unwrap_or_else(|e| panic!("{header}: {e}"));
+        }
     }
 
     #[test]

@@ -37,11 +37,13 @@ pub fn ensure_wallets_dir(data_root: &Path) -> Result<()> {
 /// Returns an empty vec if the directory does not exist yet.
 pub fn list_wallets(data_root: &Path) -> Result<Vec<String>> {
     let dir = wallets_dir(data_root);
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(&dir)? {
+    for entry in entries {
         let entry = entry?;
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) == Some("vault")

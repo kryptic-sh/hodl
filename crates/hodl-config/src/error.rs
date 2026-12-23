@@ -12,13 +12,12 @@ pub enum ConfigError {
         #[source]
         source: std::io::Error,
     },
-    #[error("TOML parse error in {path} at line {line}, col {col}: {message}\n  {snippet}")]
+    #[error("TOML parse error in {path} at line {line}, col {col}: {message}")]
     Parse {
         path: PathBuf,
         line: usize,
         col: usize,
         message: String,
-        snippet: String,
     },
     #[error("config error: {0}")]
     Other(String),

@@ -40,12 +40,12 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hjkl_picker::{PickerAction, PickerEvent, PickerLogic};
 use hodl_chain_bitcoin::{UsedAddress, WalletScan};
 use hodl_config::{Config, KnownHosts, TokenSpec};
-use hodl_core::{Address, Chain, ChainId};
+use hodl_core::{Address, Cancel, CancelOnDrop, Chain, ChainId};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use tracing::debug;
 use zeroize::Zeroize;
 
@@ -182,8 +182,10 @@ pub struct AccountState {
     /// on every poll cycle; if the next poll still sees `Some`, it gets
     /// written again — harmless but wasteful, so always `take()`.
     pub completed_scan: Option<WalletScan>,
-    /// In-flight scan event channel. `Some` while the background thread is running.
-    pending_scan: Option<Receiver<ScanEvent>>,
+    /// In-flight scan event channel. `Some` while the background thread is
+    /// running. Dropping it, with this state or for a new scan, stops the
+    /// thread's network traffic.
+    pending_scan: Option<(Receiver<ScanEvent>, CancelOnDrop)>,
     /// Partial result accumulated from `ScanEvent::Used` events while
     /// `pending_scan` is `Some`. Promoted to `self.scan` on `ScanEvent::Done`.
     partial_scan: WalletScan,
@@ -199,6 +201,11 @@ pub struct AccountState {
     /// Flash message shown in the status/hint bar. Settable by the App layer
     /// (e.g. after a TOFU StayPinned action).
     pub flash: Option<String>,
+    /// What became of broadcasts whose Send screen was left. The App layer
+    /// sets it; unlike `flash` a new scan keeps it.
+    pub broadcast_notice: Option<String>,
+    /// The `broadcast_notice` that [`draw`] last put on screen.
+    pub drawn_notice: Option<String>,
     config: Config,
     /// Currently-selected chain. Defaults to Bitcoin; updated by the picker.
     pub current_chain: ChainId,
@@ -231,6 +238,8 @@ impl AccountState {
             picker: None,
             picker_chains: Vec::new(),
             flash: None,
+            broadcast_notice: None,
+            drawn_notice: None,
             config,
             current_chain: ChainId::Bitcoin,
             known_hosts,
@@ -285,7 +294,7 @@ impl AccountState {
     /// channel was empty and only the spinner was ticked.
     pub fn poll_scan(&mut self) -> bool {
         let rx = match &self.pending_scan {
-            Some(rx) => rx,
+            Some((rx, _)) => rx,
             None => return false,
         };
         let mut changed = false;
@@ -418,6 +427,8 @@ impl AccountState {
         let seed: [u8; 64] = *wallet.seed().as_bytes();
         let known_hosts = Arc::clone(&self.known_hosts);
         let data_root = self.data_root.clone();
+        let cancel = Cancel::default();
+        let worker = cancel.clone();
 
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -428,12 +439,13 @@ impl AccountState {
                 config: &config,
                 known_hosts: &known_hosts,
                 data_root: &data_root,
+                cancel: &worker,
             };
             scan_thread_streaming(chain, &ctx, &seed, gap_limit, 0, &tx);
             seed.zeroize();
         });
 
-        self.pending_scan = Some(rx);
+        self.pending_scan = Some((rx, CancelOnDrop(cancel)));
     }
 
     /// Open the chain switcher picker.
@@ -462,6 +474,7 @@ impl AccountState {
             &self.config,
             &self.known_hosts,
             &self.data_root,
+            &Cancel::default(),
         )
         .ok()?;
 
@@ -602,6 +615,7 @@ struct ScanCtx<'a> {
     config: &'a Config,
     known_hosts: &'a Arc<Mutex<KnownHosts>>,
     data_root: &'a Path,
+    cancel: &'a Cancel,
 }
 
 /// Streaming worker function executed on the background thread.
@@ -688,8 +702,13 @@ fn run_scan_attempt(
     account: u32,
     tx: &std::sync::mpsc::Sender<ScanEvent>,
 ) -> AttemptResult {
-    let active = match ActiveChain::from_chain_id(chain, ctx.config, ctx.known_hosts, ctx.data_root)
-    {
+    let active = match ActiveChain::from_chain_id(
+        chain,
+        ctx.config,
+        ctx.known_hosts,
+        ctx.data_root,
+        ctx.cancel,
+    ) {
         Ok(a) => a,
         Err(e) => {
             // Connect failure across all endpoints — try_endpoints already
@@ -846,11 +865,26 @@ pub fn draw(f: &mut Frame, area: Rect, state: &mut AccountState) {
     let outer_inner = outer_block.inner(area);
     f.render_widget(outer_block, area);
 
-    // Split outer inner into top padding, card area, bottom status + hint.
+    // Split outer inner into top padding, card area, messages, status + hint.
+    let flash_rows = if state.flash.is_some() { 4 } else { 0 };
+    // As many rows as the text takes, with one more per line for what wrapping
+    // at word ends costs.
+    let width = usize::from(outer_inner.width.max(1));
+    let notice_rows = state.broadcast_notice.as_ref().map_or(0, |notice| {
+        notice
+            .lines()
+            .map(|line| line.chars().count().div_ceil(width) + 1)
+            .sum::<usize>()
+    });
+    let notice_rows = u16::try_from(notice_rows)
+        .unwrap_or(u16::MAX)
+        .min(outer_inner.height.saturating_sub(flash_rows + 3));
     let outer_chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(1),    // card + padding
+            Constraint::Min(1), // card + padding
+            Constraint::Length(notice_rows),
+            Constraint::Length(flash_rows),
             Constraint::Length(1), // status line
             Constraint::Length(1), // hint bar
         ])
@@ -992,6 +1026,23 @@ pub fn draw(f: &mut Frame, area: Rect, state: &mut AccountState) {
     let body_para = Paragraph::new(body_lines);
     f.render_widget(body_para, card_inner);
 
+    if let Some(msg) = &state.broadcast_notice {
+        let notice = Paragraph::new(msg.as_str())
+            .style(Style::default().fg(Color::Yellow))
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true });
+        f.render_widget(notice, outer_chunks[1]);
+    }
+    state.drawn_notice.clone_from(&state.broadcast_notice);
+
+    if let Some(msg) = &state.flash {
+        let flash = Paragraph::new(msg.as_str())
+            .style(Style::default().fg(Color::Yellow))
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true });
+        f.render_widget(flash, outer_chunks[2]);
+    }
+
     // Status line.
     let (status_text, status_color) = if state.is_scanning() {
         let frame = hjkl_editor_tui::spinner::frame();
@@ -1027,7 +1078,7 @@ pub fn draw(f: &mut Frame, area: Rect, state: &mut AccountState) {
         Style::default().fg(status_color),
     )))
     .alignment(Alignment::Center);
-    f.render_widget(status, outer_chunks[1]);
+    f.render_widget(status, outer_chunks[3]);
 
     // Hint bar.
     let hint = Paragraph::new(Line::from(Span::styled(
@@ -1035,7 +1086,7 @@ pub fn draw(f: &mut Frame, area: Rect, state: &mut AccountState) {
         Style::default().fg(Color::DarkGray),
     )))
     .alignment(Alignment::Center);
-    f.render_widget(hint, outer_chunks[2]);
+    f.render_widget(hint, outer_chunks[4]);
 
     // Picker overlay drawn on top.
     if state.picker.is_some() {
@@ -1166,6 +1217,129 @@ mod tests {
     }
 
     #[test]
+    fn dropping_the_accounts_state_cancels_its_scan() {
+        let mut state = make_state();
+        let cancel = Cancel::default();
+        let (_tx, rx) = mpsc::channel();
+        state.pending_scan = Some((rx, CancelOnDrop(cancel.clone())));
+        drop(state);
+        assert!(cancel.check().is_err());
+    }
+
+    /// The fake server cancels the scan while it answers the handshake: the
+    /// scan may send nothing after that, here or on a new connection.
+    #[test]
+    fn a_cancelled_scan_makes_no_further_request_or_connection() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Duration;
+
+        use hodl_config::{ChainConfig, Endpoint};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cancel = Cancel::default();
+        let on_server = cancel.clone();
+        let (seen_tx, seen) = mpsc::channel();
+        let (accepted_tx, accepted) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            lines.read_line(&mut line).unwrap();
+            on_server.cancel();
+            stream
+                .write_all(b"{\"id\":1,\"result\":[\"fake\",\"1.4\"]}\n")
+                .unwrap();
+            line.clear();
+            // Returns on the next request, or when the scan hangs up.
+            lines.read_line(&mut line).unwrap();
+            seen_tx.send(line).unwrap();
+            drop((stream, lines));
+            // Hang up on anything further, so a regression cannot block.
+            while let Ok((_, peer)) = listener.accept() {
+                if accepted_tx.send(peer).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut config = Config::default();
+        config.chains.insert(
+            ChainId::Bitcoin,
+            ChainConfig {
+                endpoints: vec![Endpoint::Electrum {
+                    url: format!("tcp://127.0.0.1:{port}"),
+                    tls: false,
+                }],
+                ..ChainConfig::default()
+            },
+        );
+        let known_hosts = Arc::new(Mutex::new(KnownHosts::default()));
+        let data_root = tempfile::tempdir().unwrap();
+        let ctx = ScanCtx {
+            config: &config,
+            known_hosts: &known_hosts,
+            data_root: data_root.path(),
+            cancel: &cancel,
+        };
+        let (tx, _rx) = mpsc::channel();
+        scan_thread_streaming(ChainId::Bitcoin, &ctx, &[7; 64], 20, 0, &tx);
+
+        let wait = Duration::from_secs(10);
+        assert_eq!(seen.recv_timeout(wait).unwrap(), "", "a request was sent");
+        // Connections are accepted in order, so ours is next unless the scan
+        // made one.
+        let ours = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        assert_eq!(
+            accepted.recv_timeout(wait).unwrap(),
+            ours.local_addr().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_flash_message_is_drawn() {
+        let mut state = make_state();
+        state.flash = Some("address book could not be read".into());
+        let backend = ratatui::backend::TestBackend::new(80, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, f.area(), &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = buffer.content().iter().map(|c| c.symbol()).collect();
+        assert!(
+            screen.contains("address book could not be read"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn a_broadcast_outcome_is_drawn_with_a_flash_message() {
+        let mut state = make_state();
+        state.broadcast_notice = Some(format!("sent: {}END", "a".repeat(64)));
+        state.flash = Some("pin retained".into());
+        let backend = ratatui::backend::TestBackend::new(80, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, f.area(), &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = buffer.content().iter().map(|c| c.symbol()).collect();
+        assert!(screen.contains("END"), "{screen}");
+        assert!(screen.contains("pin retained"), "{screen}");
+    }
+
+    #[test]
+    fn a_long_broadcast_outcome_is_drawn_to_its_end() {
+        let mut state = make_state();
+        state.broadcast_notice = Some(format!("{}END", "word ".repeat(100)));
+        let backend = ratatui::backend::TestBackend::new(80, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, f.area(), &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = buffer.content().iter().map(|c| c.symbol()).collect();
+        assert!(screen.contains("END"), "{screen}");
+        assert_eq!(state.drawn_notice, state.broadcast_notice);
+    }
+
+    #[test]
     fn chain_picker_enter_switches_to_the_picked_chain() {
         let mut state = make_state();
         state.config.chains = [ChainId::Ethereum, ChainId::Litecoin]
@@ -1186,7 +1360,7 @@ mod tests {
     fn poll_scan_sets_tofu_mismatch_and_clears_pending() {
         let mut state = make_state();
         let (tx, rx) = mpsc::channel();
-        state.pending_scan = Some(rx);
+        state.pending_scan = Some((rx, CancelOnDrop::default()));
 
         tx.send(ScanEvent::TofuMismatch {
             host: "electrum.example.com:50002".into(),

@@ -19,7 +19,7 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row, Table, TableState};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row, Table, TableState, Wrap};
 
 /// Action emitted to the parent (app.rs) when the address book wants to close.
 #[derive(Debug)]
@@ -40,6 +40,8 @@ enum Mode {
 
 pub struct AddressBookState {
     book: AddressBook,
+    /// The book as last read from the file or written to it.
+    on_disk: AddressBook,
     path: PathBuf,
     table_state: TableState,
     mode: Mode,
@@ -102,6 +104,7 @@ impl AddressBookState {
             table_state.select(Some(0));
         }
         Self {
+            on_disk: book.clone(),
             book,
             path,
             table_state,
@@ -159,7 +162,7 @@ impl AddressBookState {
             note,
         });
 
-        match self.book.save(&self.path) {
+        match self.save_book() {
             Ok(()) => {
                 self.flash = Some(format!("contact '{}' saved", label.trim()));
                 self.table_state.select(Some(self.book.entries.len() - 1));
@@ -176,11 +179,11 @@ impl AddressBookState {
 
     fn delete_selected(&mut self, idx: usize) {
         if idx < self.book.entries.len() {
-            let label = self.book.entries[idx].label.clone();
-            self.book.entries.remove(idx);
-            match self.book.save(&self.path) {
-                Ok(()) => self.flash = Some(format!("'{label}' deleted")),
+            let removed = self.book.entries.remove(idx);
+            match self.save_book() {
+                Ok(()) => self.flash = Some(format!("'{}' deleted", removed.label)),
                 Err(e) => {
+                    self.book.entries.insert(idx, removed);
                     self.flash = Some(format!("delete failed: {e}"));
                 }
             }
@@ -192,6 +195,17 @@ impl AddressBookState {
             }
         }
         self.mode = Mode::List;
+    }
+
+    /// Save the book, unless the file was edited since it was read.
+    fn save_book(&mut self) -> Result<(), String> {
+        let found = AddressBook::load(&self.path).map_err(|e| e.to_string())?;
+        if found != self.on_disk {
+            return Err("address_book.toml changed since it was read; open the book again".into());
+        }
+        self.book.save(&self.path).map_err(|e| e.to_string())?;
+        self.on_disk = self.book.clone();
+        Ok(())
     }
 
     /// Keybind reference for the contextual help overlay.
@@ -360,7 +374,8 @@ fn draw_list(f: &mut Frame, area: Rect, state: &mut AddressBookState) {
             msg.clone(),
             Style::default().fg(Color::Yellow),
         )))
-        .alignment(Alignment::Center);
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true });
         f.render_widget(p, chunks[0]);
     } else if state.book.entries.is_empty() {
         let p = Paragraph::new(Line::from(Span::styled(
@@ -469,7 +484,8 @@ fn draw_add_form(f: &mut Frame, area: Rect, state: &mut AddressBookState) {
             msg.clone(),
             Style::default().fg(Color::Yellow),
         )))
-        .alignment(Alignment::Center);
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true });
         // chunks.last() is the Min(1) remainder row
         let last = *chunks.last().unwrap();
         f.render_widget(p, last);
@@ -633,4 +649,48 @@ pub fn open_chain_picker(state: &mut AddressBookState) {
     let source = ChainPickerSource::all();
     state.chain_picker = Some(hjkl_picker::Picker::new(Box::new(source)));
     state.mode = Mode::ChainPicker;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn book(labels: &[&str]) -> AddressBook {
+        AddressBook {
+            entries: labels
+                .iter()
+                .map(|label| Contact {
+                    label: label.to_string(),
+                    address: "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu".into(),
+                    chain: ChainId::Bitcoin,
+                    note: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_delete_leaves_an_edit_made_since_the_book_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("address_book.toml");
+        book(&["Alice"]).save(&path).unwrap();
+        let mut state = AddressBookState::new(book(&["Alice"]), path.clone());
+        book(&["Alice", "Bob"]).save(&path).unwrap();
+        state.delete_selected(0);
+        assert_eq!(AddressBook::load(&path).unwrap(), book(&["Alice", "Bob"]));
+        assert_eq!(state.book, book(&["Alice"]), "the contact stays listed");
+        let flash = state.flash.unwrap();
+        assert!(flash.starts_with("delete failed: "), "{flash}");
+    }
+
+    #[test]
+    fn one_delete_can_follow_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("address_book.toml");
+        book(&["Alice", "Bob"]).save(&path).unwrap();
+        let mut state = AddressBookState::new(book(&["Alice", "Bob"]), path.clone());
+        state.delete_selected(0);
+        state.delete_selected(0);
+        assert_eq!(AddressBook::load(&path).unwrap(), book(&[]));
+    }
 }

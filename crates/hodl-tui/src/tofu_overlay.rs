@@ -11,7 +11,11 @@
 //! Default-selected button is `Abort` so that pressing Enter without reading
 //! the prompt does NOT silently trust an unknown cert.
 
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+
 use crossterm::event::{KeyCode, KeyEvent};
+use hodl_config::KnownHosts;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -250,6 +254,20 @@ fn cycle_left(c: TofuChoice) -> TofuChoice {
     }
 }
 
+/// The user's "Trust new": pin the certificate and save it. Returns what to
+/// show if it could not be saved.
+pub fn trust_new(
+    known_hosts: &Mutex<KnownHosts>,
+    data_root: &Path,
+    host: &str,
+    fingerprint: &str,
+) -> Option<String> {
+    let mut pins = known_hosts.lock().unwrap_or_else(PoisonError::into_inner);
+    let e = pins.pin(data_root, host, fingerprint, true).err()?;
+    tracing::warn!("save known_hosts after Trust new for {host}: {e}");
+    Some(format!("pin for {host} kept for this run only: {e}"))
+}
+
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -265,6 +283,19 @@ mod tests {
             kind: KeyEventKind::Press,
             state: KeyEventState::empty(),
         }
+    }
+
+    #[test]
+    fn a_pin_that_cannot_be_saved_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let pins = Mutex::new(KnownHosts::default());
+        assert_eq!(trust_new(&pins, dir.path(), "a:1", "aa"), None);
+        std::fs::write(dir.path().join("known_hosts.toml"), "[entries\n").unwrap();
+        let shown = trust_new(&pins, dir.path(), "b:1", "bb").expect("a message");
+        assert!(
+            shown.starts_with("pin for b:1 kept for this run only"),
+            "{shown}"
+        );
     }
 
     fn overlay() -> TofuOverlay {
