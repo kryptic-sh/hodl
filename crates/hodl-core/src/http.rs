@@ -8,6 +8,11 @@ use crate::proxy::socks5_authority;
 /// How long to wait for a TCP connection before giving up.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The longest a request may take as a whole, from the name lookup through
+/// every redirect to the end of the reply, however steadily it comes. Long
+/// enough for Tor, and short in the tests that wait it out.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+
 /// How many redirects to follow before failing the request.
 const MAX_REDIRECTS: u32 = 5;
 
@@ -20,6 +25,7 @@ pub fn agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .proxy(proxy)
         .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_global(Some(REQUEST_TIMEOUT))
         .max_redirects(MAX_REDIRECTS)
         .build();
     ureq::Agent::new_with_config(config)
@@ -46,7 +52,53 @@ pub fn error_without_url(e: ureq::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Instant;
+
     use super::*;
+
+    /// How long a peer of these tests holds on before it hangs up, so that a
+    /// request with no deadline of its own ends too, and too late.
+    const PEER_HOLDS: Duration = REQUEST_TIMEOUT.saturating_mul(4);
+
+    /// Make a request of a peer that reads it and then does `serve`, and hold
+    /// the request to its deadline.
+    fn a_request_is_given_up_on(serve: impl FnOnce(TcpStream) + Send + 'static) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().unwrap();
+            assert!(tcp.read(&mut [0; 4096]).unwrap() > 0);
+            serve(tcp);
+        });
+        let started = Instant::now();
+        let reply = agent(None)
+            .post(&url)
+            .send("{}")
+            .and_then(|response| response.into_body().read_to_string());
+        let took = started.elapsed();
+        assert!(reply.is_err(), "{reply:?}");
+        assert!(took < REQUEST_TIMEOUT * 3, "{took:?}");
+    }
+
+    #[test]
+    fn a_silent_peer_is_given_up_on() {
+        a_request_is_given_up_on(|_tcp| std::thread::sleep(PEER_HOLDS));
+    }
+
+    #[test]
+    fn a_peer_that_trickles_is_given_up_on() {
+        a_request_is_given_up_on(|mut tcp| {
+            tcp.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+                .unwrap();
+            let started = Instant::now();
+            // Until the client hangs up.
+            while started.elapsed() < PEER_HOLDS && tcp.write_all(b" ").is_ok() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+    }
 
     #[test]
     fn socks5_resolves_names_on_the_proxy() {

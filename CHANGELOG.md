@@ -69,6 +69,12 @@ and this project adheres to
   had locked and left the password in the field.
 - Create and Restore hide the mnemonic after the idle time, until a key is
   pressed.
+- A server or proxy that answers slowly or not at all can no longer hold hodl
+  for as long as it likes, with a scan or a send waiting on it. A request to an
+  Ethereum or Monero server is given up on after 60 seconds, redirects and all.
+  With Electrum, connecting (the name lookup and SOCKS5 included), the TLS
+  handshake and each reply have 60 seconds as a whole, where only silence was
+  limited, and connecting not at all.
 
 ## [0.8.0] - 2026-12-23
 

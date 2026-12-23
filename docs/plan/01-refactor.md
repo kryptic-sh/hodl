@@ -255,12 +255,12 @@ old module re-exports every public item.
     (`Outpoint`, `TxInput`, `TxOutput`, `write_varint`, `dsha256`),
     `sighash.rs`, `sign.rs` (serializers, `sign_inputs*`). `tx.rs` keeps
     `sighash.rs` and `sign.rs` from needing each other. Proven also by slice 2.
-11. **`electrum.rs`.** `electrum/tls.rs` (TLS connects, `Pin`, `bounded`,
+11. **`electrum.rs`.** `electrum/tls.rs` (TLS connects, `Pin`,
     `handshake_failure`, `unusable_certificate`, `TofuVerifier`,
-    `cert_fingerprint_sha256`), `electrum/scripthash.rs`.
-    `hodl_chain_bitcoin::electrum::ElectrumClient` keeps its path: the examples
-    and the smoke workflow use it. A second commit lifts `TofuVerifier` out of
-    `electrum_tls_config`.
+    `cert_fingerprint_sha256`), `electrum/scripthash.rs`, beside
+    `electrum/socket.rs`. `hodl_chain_bitcoin::electrum::ElectrumClient` keeps
+    its path: the examples and the smoke workflow use it. A second commit lifts
+    `TofuVerifier` out of `electrum_tls_config`.
 12. **`active_chain.rs`.** `connect.rs` (`try_endpoints`, `endpoint_url`,
     `url_host`, `pin_first_use`, `electrum_connect`). Proven also by the pin and
     URL tests in the module.

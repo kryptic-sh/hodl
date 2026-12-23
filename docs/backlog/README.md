@@ -12,7 +12,6 @@ deletes its file and its line.
 ## Next: 0.8.1
 
 - [A certificate mismatch asks only when no other server connects](cert-mismatch-prompt.md)
-- [Electrum connects have no timeout, and a reply no deadline](electrum-timeouts.md)
 - [A default Electrum server no longer resolves](electrum3-cipig-gone.md) (#19)
 - [The scan-cache key is copied by value and not wiped](scan-cache-key-not-wiped.md)
 
@@ -45,4 +44,5 @@ deletes its file and its line.
 ## Dependencies
 
 - [Two RustCrypto generations are in the tree](rustcrypto-generations.md)
+- [A SOCKS5 proxy that never answers keeps a thread](socks-proxy-thread.md)
 - [Moving past `ureq` 3.5 needs a rustls crypto provider choice](ureq-aws-lc-rs.md)

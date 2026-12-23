@@ -1,38 +1,28 @@
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use hodl_core::Cancel;
 use hodl_core::error::{Error, Result, server_text};
-use hodl_core::proxy::parse_socks5_url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-/// How long a server may stay silent, in a handshake or over a reply. Tests
-/// that wait it out have no reason to wait as long.
-pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+mod socket;
+
+#[cfg(test)]
+pub(crate) use socket::REPLY_TIMEOUT;
+use socket::{Due, Timed, dial, dial_via_socks5, no_reply, timed_out};
 
 /// The longest reply read, far above what any request made here is answered
 /// with, so that a server cannot have hodl hold an endless one.
 const MAX_REPLY_LEN: u64 = 16 * 1024 * 1024;
 
-/// Whether [`REPLY_TIMEOUT`] ended the read or write that gave `e`. Which of
-/// the two kinds says so depends on the OS.
-fn timed_out(e: &std::io::Error) -> bool {
-    matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
-}
-
-/// Said of a server that stayed silent for [`REPLY_TIMEOUT`].
-fn no_reply() -> String {
-    format!("no reply within {} s", REPLY_TIMEOUT.as_secs())
-}
-
 /// Why a handshake failed, and what to do where rustls' words do not say.
-fn handshake_failure(e: &std::io::Error) -> String {
+fn handshake_failure(e: &io::Error) -> String {
     if timed_out(e) {
-        let why = no_reply();
+        // An error of [`overdue`] says itself what there was not.
+        let why = e.get_ref().map_or_else(no_reply, |why| why.to_string());
         return format!("{why}; try again, or list another server in config.toml");
     }
     match e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
@@ -54,13 +44,6 @@ pub enum Pin {
     FirstUse(String),
 }
 
-/// Give up on reads and writes of `tcp` after [`REPLY_TIMEOUT`].
-fn bounded(tcp: TcpStream) -> Result<TcpStream> {
-    tcp.set_read_timeout(Some(REPLY_TIMEOUT))?;
-    tcp.set_write_timeout(Some(REPLY_TIMEOUT))?;
-    Ok(tcp)
-}
-
 /// A type that supports both reading and writing.
 pub trait ReadWrite: std::io::Read + Write + Send {}
 impl<T: std::io::Read + Write + Send> ReadWrite for T {}
@@ -75,6 +58,9 @@ pub struct ElectrumClient {
     cancel: Cancel,
     /// `host:port`, for messages that lay something at a server's door.
     server: String,
+    /// Restarted for each reply waited for. A transport given to
+    /// [`from_transport`](Self::from_transport) does not look at it.
+    due: Due,
 }
 
 impl ElectrumClient {
@@ -86,7 +72,16 @@ impl ElectrumClient {
             id: 0,
             cancel: Cancel::default(),
             server: "(unnamed)".into(),
+            due: Due::new(),
         }
+    }
+
+    /// A client of the server at the far end of `tcp`.
+    fn over_tcp(tcp: TcpStream, host: &str, port: u16) -> Self {
+        let (stream, due) = Timed::new(tcp);
+        let mut client = Self::from_transport(Box::new(stream)).connected_to(host, port);
+        client.due = due;
+        client
     }
 
     /// The `host:port` this client was connected to.
@@ -107,20 +102,15 @@ impl ElectrumClient {
 
     /// Open a plain TCP connection.
     pub fn connect_tcp(host: &str, port: u16) -> Result<Self> {
-        let stream = TcpStream::connect((host, port))
-            .map_err(|e| Error::Network(format!("TCP connect {host}:{port}: {e}")))?;
-        Ok(Self::from_transport(Box::new(bounded(stream)?)).connected_to(host, port))
+        Ok(Self::over_tcp(dial(host, port)?, host, port))
     }
 
     /// Open a plain TCP connection through a SOCKS5 proxy.
     ///
     /// `proxy_url` — `socks5://host:port`.
     pub fn connect_tcp_via_socks5(host: &str, port: u16, proxy_url: &str) -> Result<Self> {
-        let (proxy_host, proxy_port) = parse_socks5_url(proxy_url)?;
-        let stream = socks::Socks5Stream::connect((proxy_host.as_str(), proxy_port), (host, port))
-            .map_err(|e| Error::Network(format!("SOCKS5 connect {host}:{port}: {e}")))?;
-        let stream = bounded(stream.into_inner())?;
-        Ok(Self::from_transport(Box::new(stream)).connected_to(host, port))
+        let tcp = dial_via_socks5(host, port, proxy_url)?;
+        Ok(Self::over_tcp(tcp, host, port))
     }
 
     /// Open a TLS connection through a SOCKS5 proxy with TOFU cert pinning.
@@ -137,10 +127,8 @@ impl ElectrumClient {
         proxy_url: &str,
         pinned: Option<String>,
     ) -> Result<(Self, Pin)> {
-        let (proxy_host, proxy_port) = parse_socks5_url(proxy_url)?;
-        let stream = socks::Socks5Stream::connect((proxy_host.as_str(), proxy_port), (host, port))
-            .map_err(|e| Error::Network(format!("SOCKS5 connect {host}:{port}: {e}")))?;
-        Self::handshake_tls(stream.into_inner(), host, port, pinned)
+        let tcp = dial_via_socks5(host, port, proxy_url)?;
+        Self::handshake_tls(tcp, host, port, pinned)
     }
 
     /// Open a TLS connection with TOFU cert pinning.
@@ -152,9 +140,7 @@ impl ElectrumClient {
     /// matching fingerprint returns [`Pin::Matched`]. On mismatch returns
     /// `Err(Error::TofuMismatch { … })`.
     pub fn connect_tls(host: &str, port: u16, pinned: Option<String>) -> Result<(Self, Pin)> {
-        let tcp = TcpStream::connect((host, port))
-            .map_err(|e| Error::Network(format!("TCP connect {host}:{port}: {e}")))?;
-        Self::handshake_tls(tcp, host, port, pinned)
+        Self::handshake_tls(dial(host, port)?, host, port, pinned)
     }
 
     /// The TLS half of both connects above.
@@ -174,7 +160,8 @@ impl ElectrumClient {
             .map_err(|e| Error::Network(format!("invalid TLS server name {host}: {e}")))?;
         let conn = ClientConnection::new(config, server_name)
             .map_err(|e| Error::Network(format!("TLS error for {host_port}: {e}")))?;
-        let mut tls = rustls::StreamOwned::new(conn, bounded(tcp)?);
+        let (timed, due) = Timed::new(tcp);
+        let mut tls = rustls::StreamOwned::new(conn, timed);
         // rustls is lazy: the handshake (and our verify_server_cert) only
         // runs when there's actual I/O. Force it now so `presented` is
         // populated before we return. flush on a fresh connection drives
@@ -209,7 +196,8 @@ impl ElectrumClient {
                 )));
             }
         };
-        let client = Self::from_transport(Box::new(tls)).connected_to(host, port);
+        let mut client = Self::from_transport(Box::new(tls)).connected_to(host, port);
+        client.due = due;
         Ok((client, pin))
     }
 
@@ -229,6 +217,7 @@ impl ElectrumClient {
         let mut line =
             serde_json::to_string(&req).map_err(|e| Error::Network(format!("JSON encode: {e}")))?;
         line.push('\n');
+        self.due.restart();
         self.reader
             .get_mut()
             .write_all(line.as_bytes())
@@ -238,12 +227,9 @@ impl ElectrumClient {
         let read = (&mut self.reader)
             .take(MAX_REPLY_LEN)
             .read_line(&mut resp_line)
-            .map_err(|e| {
-                if timed_out(&e) {
-                    Error::Network(no_reply())
-                } else {
-                    Error::Network(format!("recv: {e}"))
-                }
+            .map_err(|e| match e.get_ref() {
+                None if timed_out(&e) => Error::Network(no_reply()),
+                _ => Error::Network(format!("recv: {e}")),
             })?;
         if read as u64 == MAX_REPLY_LEN && !resp_line.ends_with('\n') {
             return Err(Error::Network(format!(
@@ -529,6 +515,7 @@ mod test_server;
 
 #[cfg(test)]
 mod tests {
+    use super::socket::DEADLINE;
     use super::test_server::{serve, server_config};
     use super::*;
     use rustls::pki_types::CertificateDer;
@@ -536,6 +523,7 @@ mod tests {
     use rustls::{ServerConnection, SupportedProtocolVersion};
     use std::io::Cursor;
     use std::net::TcpListener;
+    use std::time::{Duration, Instant};
 
     // Keys and certificates of the test server, made for these tests alone.
     const CERT_V3: &[u8] = include_bytes!("../testdata/test-only-a-v3.cert.pem");
@@ -661,6 +649,114 @@ mod tests {
         let why = connected.err().expect("refused").to_string();
         assert!(why.contains("no reply within"), "{why}");
         assert!(why.contains("list another server"), "{why}");
+    }
+
+    /// Send `bytes` one at a time, over and over, always inside
+    /// [`REPLY_TIMEOUT`], until the client hangs up or well past [`DEADLINE`].
+    fn trickle(tcp: &mut TcpStream, bytes: &[u8]) {
+        let started = Instant::now();
+        for byte in bytes.iter().cycle() {
+            if started.elapsed() > DEADLINE * 3 || tcp.write_all(&[*byte]).is_err() {
+                return;
+            }
+            std::thread::sleep(REPLY_TIMEOUT / 10);
+        }
+    }
+
+    /// A port of which `serve` takes the one connection.
+    fn peer(serve: impl FnOnce(TcpStream) + Send + 'static) -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || serve(listener.accept().unwrap().0));
+        port
+    }
+
+    /// Answer the SOCKS5 greeting and the request for an IPv4 address.
+    fn accept_socks5(tcp: &mut TcpStream) {
+        tcp.read_exact(&mut [0; 3]).unwrap();
+        tcp.write_all(&[5, 0]).unwrap();
+        tcp.read_exact(&mut [0; 10]).unwrap();
+        tcp.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+    }
+
+    /// Why `connect` failed, held to [`DEADLINE`].
+    fn given_up_on<T>(connect: impl FnOnce() -> Result<T>) -> String {
+        let started = Instant::now();
+        let failed = connect().err().expect("given up on").to_string();
+        let took = started.elapsed();
+        assert!(took < DEADLINE * 2, "{took:?}: {failed}");
+        failed
+    }
+
+    #[test]
+    fn a_socks5_proxy_that_says_nothing_is_given_up_on() {
+        let silent = || {
+            let port = peer(|_tcp| std::thread::sleep(DEADLINE * 3));
+            format!("socks5://127.0.0.1:{port}")
+        };
+        let proxy = silent();
+        let why = given_up_on(|| ElectrumClient::connect_tcp_via_socks5("h", 1, &proxy));
+        assert!(why.contains("no connection within"), "{why}");
+        let proxy = silent();
+        let why = given_up_on(|| ElectrumClient::connect_tls_via_socks5("h", 1, &proxy, None));
+        assert!(why.contains("no connection within"), "{why}");
+    }
+
+    #[test]
+    fn a_handshake_that_trickles_is_given_up_on() {
+        let config = Arc::new(server_config(CERT_V3, KEY_OF_CERT, VERSIONS[1]));
+        let port = peer(move |mut tcp| {
+            let mut conn = ServerConnection::new(config).unwrap();
+            while !conn.wants_write() {
+                conn.read_tls(&mut tcp).unwrap();
+                conn.process_new_packets().unwrap();
+            }
+            let mut flight = Vec::new();
+            conn.write_tls(&mut flight).unwrap();
+            trickle(&mut tcp, &flight);
+        });
+        let why = given_up_on(|| ElectrumClient::connect_tls("127.0.0.1", port, None));
+        assert!(why.contains("no complete reply within"), "{why}");
+    }
+
+    #[test]
+    fn a_reply_that_trickles_is_given_up_on() {
+        for through_proxy in [false, true] {
+            let port = peer(move |mut tcp| {
+                if through_proxy {
+                    accept_socks5(&mut tcp);
+                }
+                assert!(tcp.read(&mut [0; 4096]).unwrap() > 0);
+                trickle(&mut tcp, b" ");
+            });
+            let mut client = if through_proxy {
+                let proxy = format!("socks5://127.0.0.1:{port}");
+                ElectrumClient::connect_tcp_via_socks5("127.0.0.1", 1, &proxy).unwrap()
+            } else {
+                ElectrumClient::connect_tcp("127.0.0.1", port).unwrap()
+            };
+            let why = given_up_on(|| client.estimate_fee(6));
+            assert!(why.contains("no complete reply within"), "{why}");
+        }
+    }
+
+    /// A slow server with much to be asked is not given up on: each reply has
+    /// the deadline to itself.
+    #[test]
+    fn replies_that_take_longer_than_one_deadline_together_are_read() {
+        const EACH: Duration = Duration::from_secs(1);
+        let port = peer(|mut tcp| {
+            let requests = BufReader::new(tcp.try_clone().unwrap());
+            for _ in requests.lines() {
+                std::thread::sleep(EACH);
+                tcp.write_all(b"{\"id\":1,\"result\":0.5}\n").unwrap();
+            }
+        });
+        let mut client = ElectrumClient::connect_tcp("127.0.0.1", port).unwrap();
+        let started = Instant::now();
+        while started.elapsed() <= DEADLINE {
+            client.estimate_fee(6).unwrap();
+        }
     }
 
     #[test]
