@@ -301,26 +301,28 @@ impl OnboardingState {
         }
     }
 
-    /// Run the create submit: validate password match, generate mnemonic,
-    /// move to the confirmation pane.
-    fn try_create_submit(&mut self) -> Option<OnboardingOutcome> {
-        let mut pw = self.field_text(CREATE_PASSWORD);
-        let mut confirm = self.field_text(CREATE_CONFIRM);
+    /// Whether the vault password may be used, for Create and Restore alike:
+    /// not empty, and typed the same twice. Says why not in the message.
+    fn password_accepted(&mut self, password: usize, confirm: usize) -> bool {
+        let password = Zeroizing::new(self.field_text(password));
+        let confirm = Zeroizing::new(self.field_text(confirm));
+        let problem = if password.is_empty() {
+            "password cannot be empty"
+        } else if *password != *confirm {
+            "passwords do not match"
+        } else {
+            return true;
+        };
+        self.message = Some((problem.into(), true));
+        false
+    }
 
-        if pw.is_empty() {
-            self.message = Some(("password cannot be empty".into(), true));
-            pw.zeroize();
-            confirm.zeroize();
+    /// Run the create submit: check the password, generate the mnemonic, move
+    /// to the confirmation pane.
+    fn try_create_submit(&mut self) -> Option<OnboardingOutcome> {
+        if !self.password_accepted(CREATE_PASSWORD, CREATE_CONFIRM) {
             return None;
         }
-        if pw != confirm {
-            self.message = Some(("passwords do not match".into(), true));
-            pw.zeroize();
-            confirm.zeroize();
-            return None;
-        }
-        pw.zeroize();
-        confirm.zeroize();
 
         let wc = self.word_count();
         match mnemonic::generate(wc) {
@@ -383,19 +385,12 @@ impl OnboardingState {
     }
 
     fn try_restore_submit(&mut self) -> Option<OnboardingOutcome> {
+        if !self.password_accepted(RESTORE_PASSWORD, RESTORE_CONFIRM) {
+            return None;
+        }
         let phrase = self.field_text(RESTORE_MNEMONIC);
         let mut passphrase = self.field_text(RESTORE_PASSPHRASE);
         let mut pw = self.field_text(RESTORE_PASSWORD);
-        let mut confirm = self.field_text(RESTORE_CONFIRM);
-
-        if pw != confirm {
-            self.message = Some(("passwords do not match".into(), true));
-            passphrase.zeroize();
-            pw.zeroize();
-            confirm.zeroize();
-            return None;
-        }
-        confirm.zeroize();
 
         if let Err(e) = validate_mnemonic(&phrase) {
             self.message = Some((e, true));
@@ -806,6 +801,38 @@ mod tests {
         assert!(shown.contains("press any key"), "{shown}");
         assert!(!shown.contains("zebra"), "{shown}");
         assert_eq!(state.field_text(RESTORE_MNEMONIC), "zebra zebra zebra");
+    }
+
+    /// Put `text` into the text field at `idx`.
+    fn set(state: &mut OnboardingState, idx: usize, text: &str) {
+        match state.form.fields.get_mut(idx) {
+            Some(Field::SingleLineText(f)) | Some(Field::MultiLineText(f)) => f.set_text(text),
+            _ => panic!("field {idx} is not a text field"),
+        }
+    }
+
+    #[test]
+    fn an_empty_password_is_refused_on_create_and_restore() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().to_path_buf();
+
+        let mut create =
+            OnboardingState::new(OnboardingMode::Create, root.clone(), "created".into());
+        assert!(create.try_create_submit().is_none());
+        assert!(matches!(create.phase, Phase::Form));
+
+        let mut restore = OnboardingState::new(OnboardingMode::Restore, root, "restored".into());
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        set(&mut restore, RESTORE_MNEMONIC, phrase);
+        assert!(restore.try_restore_submit().is_none());
+        assert_eq!(
+            restore.message,
+            Some(("password cannot be empty".into(), true))
+        );
+        assert!(
+            Wallet::open(dir.path(), "restored").is_err(),
+            "a wallet was made"
+        );
     }
 
     #[test]

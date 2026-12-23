@@ -78,6 +78,14 @@ and this project adheres to
   confirmed goes on, and Accounts says how it ended after you unlock. A scan
   goes on too, with public keys and addresses alone, and is shown once you
   unlock the same wallet.
+- Restore refuses an empty vault password, as Create does. Two empty fields made
+  a vault that Enter alone opens. If one of yours does, restore your recovery
+  words, with the BIP-39 passphrase if you set one, under a new name with a
+  password (`hodl restore <new-name>`), check that it shows the same addresses,
+  and then delete the old `wallets/<old-name>.vault` with every copy and backup
+  of it. If you no longer have the words, send the funds away before you delete
+  the vault. If somebody else may have had such a file, send the funds to a new
+  wallet.
 - The lock screen forgets a half-typed password after the idle time. It said it
   had locked and left the password in the field.
 - Create and Restore hide the mnemonic after the idle time, until a key is
