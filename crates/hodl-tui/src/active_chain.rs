@@ -12,6 +12,7 @@ use hodl_chain_ethereum::{
 use hodl_chain_monero::{LwsClient, MoneroChain, NetworkParams as XmrNetworkParams};
 use hodl_config::{Config, Endpoint, KnownHosts, TokenSpec, electrum_url_tls};
 use hodl_core::error::{Error, Result};
+use hodl_core::http::url_host;
 use hodl_core::{
     Address, Amount, Cancel, Chain, ChainId, FeeRate, SendParams, SignedTx, TxId, UnsignedTx,
 };
@@ -468,16 +469,6 @@ fn endpoint_url(endpoint: &Endpoint) -> &str {
     match endpoint {
         Endpoint::Electrum { url, .. } | Endpoint::JsonRpc { url } | Endpoint::Lws { url } => url,
     }
-}
-
-/// The `host[:port]` of an endpoint URL, for logs and messages: the rest of it
-/// can carry an API key or a password.
-fn url_host(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host)
 }
 
 /// Pin the certificate a first connection was shown. If another one is pinned

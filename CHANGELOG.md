@@ -75,6 +75,12 @@ and this project adheres to
   With Electrum, connecting (the name lookup and SOCKS5 included), the TLS
   handshake and each reply have 60 seconds as a whole, where only silence was
   limited, and connecting not at all.
+- A scan ends with an error naming the server when that server reports more than
+  any wallet uses: a used Bitcoin-family address past the first 10,000 of its
+  branch, or an Ethereum or BNB account with a balance past the first 1,000. It
+  walked on for as long as the server said so. Balances too large to add up no
+  longer crash hodl or wrap round to a small number: they stop at the largest
+  one hodl holds, about 18.4 ETH or BNB, and are shown as "at least" that.
 
 ## [0.8.0] - 2026-12-23
 

@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hodl_core::Cancel;
 use hodl_core::error::{Error, Result, server_text};
+use hodl_core::http::url_host;
 use serde_json::{Value, json};
 
 /// Swappable transport — lets tests inject a mock without touching ureq.
@@ -41,25 +42,31 @@ pub struct EthRpcClient {
     transport: Arc<dyn JsonRpcTransport>,
     seq: Arc<AtomicU64>,
     cancel: Cancel,
+    /// `host[:port]`, for messages that lay something at a server's door.
+    server: String,
 }
 
 impl EthRpcClient {
     pub fn new(url: String) -> Self {
         let agent = hodl_core::http::agent(None);
+        let server = url_host(&url).to_owned();
         Self {
             transport: Arc::new(UreqTransport { agent, url }),
             seq: Arc::new(AtomicU64::new(1)),
             cancel: Cancel::default(),
+            server,
         }
     }
 
     /// Build with a SOCKS5 proxy (e.g., Tor: `socks5://127.0.0.1:9050`).
     pub fn with_socks5(url: String, proxy: &str) -> Result<Self> {
         let agent = hodl_core::http::agent(Some(hodl_core::http::socks_proxy(proxy)?));
+        let server = url_host(&url).to_owned();
         Ok(Self {
             transport: Arc::new(UreqTransport { agent, url }),
             seq: Arc::new(AtomicU64::new(1)),
             cancel: Cancel::default(),
+            server,
         })
     }
 
@@ -69,7 +76,13 @@ impl EthRpcClient {
             transport,
             seq: Arc::new(AtomicU64::new(1)),
             cancel: Cancel::default(),
+            server: "(unnamed)".into(),
         }
+    }
+
+    /// The `host[:port]` this client asks.
+    pub fn server(&self) -> &str {
+        &self.server
     }
 
     /// Send no request once `cancel` is cancelled.
@@ -241,6 +254,12 @@ mod tests {
     fn eth_chain_id_round_trip() {
         let client = mock_client(r#"{"jsonrpc":"2.0","id":1,"result":"0x1"}"#);
         assert_eq!(client.eth_chain_id().unwrap(), 1u64);
+    }
+
+    #[test]
+    fn a_server_is_named_without_the_key_in_its_url() {
+        let client = EthRpcClient::new("https://me:KEY@node.example/v3/KEY".into());
+        assert_eq!(client.server(), "node.example");
     }
 
     #[test]

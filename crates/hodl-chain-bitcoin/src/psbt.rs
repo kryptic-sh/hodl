@@ -63,7 +63,9 @@ pub fn select_coins(
 
     for utxo in utxos {
         selected.push(utxo.clone());
-        total += utxo.value;
+        total = total
+            .checked_add(utxo.value)
+            .ok_or_else(|| Error::Chain("the coins' values overflow".into()))?;
         if total >= target {
             return Ok((selected, total - target));
         }
@@ -928,6 +930,13 @@ mod tests {
         let utxos = vec![dummy_utxo(1_000)];
         let err = select_coins(utxos, 5_000, 500).unwrap_err().to_string();
         assert!(err.contains("insufficient funds"), "got: {err}");
+    }
+
+    #[test]
+    fn coins_too_large_to_add_up_are_refused() {
+        let utxos = vec![dummy_utxo(u64::MAX - 1), dummy_utxo(u64::MAX - 1)];
+        let err = select_coins(utxos, u64::MAX, 0).unwrap_err().to_string();
+        assert!(err.contains("overflow"), "got: {err}");
     }
 
     #[test]

@@ -20,6 +20,11 @@ use crate::psbt::{
     select_for_send, sign_inputs, sign_inputs_legacy_p2pkh, sign_inputs_p2sh_p2wpkh,
 };
 
+/// No used address is taken at this index of a branch or past it, far above
+/// what a wallet comes to: a server that says every address has a history would
+/// otherwise have the scan walk on for ever. Small in the tests that reach it.
+const MAX_SCAN_ADDRESSES: u32 = if cfg!(test) { 50 } else { 10_000 };
+
 /// Decode a recipient address string to a scriptPubKey for the given purpose.
 ///
 /// The recipient's script type is independent of the wallet's own purpose --
@@ -148,7 +153,7 @@ pub struct BalanceSplit {
 
 impl BalanceSplit {
     pub fn total(self) -> u64 {
-        self.confirmed + self.pending
+        self.confirmed.saturating_add(self.pending)
     }
 
     pub fn is_zero(self) -> bool {
@@ -861,6 +866,14 @@ impl BitcoinChain {
                         break;
                     }
                 } else {
+                    if index >= MAX_SCAN_ADDRESSES {
+                        return Err(Error::Network(format!(
+                            "server {}: it says addresses past the first {MAX_SCAN_ADDRESSES} \
+                             of a branch are used; list another server for {} in config.toml",
+                            self.electrum.borrow().server(),
+                            self.params.chain_id.display_name(),
+                        )));
+                    }
                     consecutive_unused = 0;
 
                     // Fetch balance for used address.
@@ -878,8 +891,8 @@ impl BitcoinChain {
                         pending,
                     };
 
-                    scan.total.confirmed += balance.confirmed;
-                    scan.total.pending += balance.pending;
+                    scan.total.confirmed = scan.total.confirmed.saturating_add(balance.confirmed);
+                    scan.total.pending = scan.total.pending.saturating_add(balance.pending);
 
                     let used = UsedAddress {
                         account,

@@ -314,8 +314,9 @@ impl AccountState {
                     // Defensively remove from in-flight (AddressCompleted may
                     // arrive after Used for the same address; either order is fine).
                     self.in_flight_addresses.remove(&used.address);
-                    self.partial_scan.total.confirmed += used.balance.confirmed;
-                    self.partial_scan.total.pending += used.balance.pending;
+                    let total = &mut self.partial_scan.total;
+                    total.confirmed = total.confirmed.saturating_add(used.balance.confirmed);
+                    total.pending = total.pending.saturating_add(used.balance.pending);
                     self.partial_scan.used.push(used);
                     changed = true;
                 }
@@ -1211,6 +1212,28 @@ mod tests {
             Config::default(),
             Arc::new(Mutex::new(KnownHosts::default())),
         )
+    }
+
+    #[test]
+    fn a_partial_total_too_large_to_add_up_does_not_wrap() {
+        let mut state = make_state();
+        let (tx, rx) = mpsc::channel();
+        state.pending_scan = Some((rx, CancelOnDrop(Cancel::default())));
+        for index in 0..2 {
+            let used = UsedAddress {
+                account: 0,
+                index,
+                change: 0,
+                address: format!("address {index}"),
+                balance: hodl_chain_bitcoin::BalanceSplit {
+                    confirmed: u64::MAX,
+                    pending: u64::MAX,
+                },
+            };
+            tx.send(ScanEvent::Used(used)).unwrap();
+        }
+        state.poll_scan();
+        assert_eq!(state.partial_scan.total.total(), u64::MAX);
     }
 
     #[test]

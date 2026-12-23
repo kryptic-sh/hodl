@@ -29,6 +29,10 @@ struct Server {
     previous: HashMap<String, String>,
     /// Hold the connection without answering for a previous transaction.
     silent: bool,
+    /// How many histories it says are used, whatever address is asked about.
+    used_histories: u32,
+    /// What it says each funded address holds, 1 sat if nothing.
+    holds: Option<u64>,
 }
 
 /// Write `reply` as one line, in one piece.
@@ -69,7 +73,12 @@ fn connect(params: NetworkParams, mut server: Server) -> BitcoinChain {
                 },
                 "blockchain.scripthash.get_balance" => {
                     let funded = mine() || change.is_some();
-                    json!({ "confirmed": u64::from(funded), "unconfirmed": 0 })
+                    let held = server.holds.unwrap_or(1);
+                    json!({ "confirmed": if funded { held } else { 0 }, "unconfirmed": 0 })
+                }
+                "blockchain.scripthash.get_history" if server.used_histories > 0 => {
+                    server.used_histories -= 1;
+                    history
                 }
                 "blockchain.scripthash.get_history" => match (mine(), change) {
                     (false, None) => json!([]),
@@ -380,6 +389,43 @@ fn a_server_that_goes_silent_over_a_previous_transaction_is_named() {
     assert!(why.contains("no reply within"), "{why}");
     let advice = "try again, or list another server for Dogecoin in config.toml";
     assert!(why.contains(advice), "{why}");
+}
+
+#[test]
+fn a_scan_ends_when_every_address_is_said_to_be_used() {
+    let server = Server {
+        // It does stop in the end, so that a scan with no bound ends too.
+        used_histories: 4 * MAX_SCAN_ADDRESSES,
+        ..Server::default()
+    };
+    let chain = connect(NetworkParams::BITCOIN_MAINNET, server);
+    let why = chain
+        .scan_used_addresses(&SEED, 0, 1)
+        .unwrap_err()
+        .to_string();
+    let named = format!("server {}: ", chain.electrum.borrow().server());
+    assert!(why.contains(&named), "{why}");
+}
+
+#[test]
+fn balances_too_large_to_add_up_do_not_wrap() {
+    let params = NetworkParams::BITCOIN_MAINNET;
+    let purpose = BitcoinChain::default_send_purpose(params.chain_id);
+    let (change, ..) = first_change(&params, purpose);
+    let server = Server {
+        change_coins: Some((change, Vec::new())),
+        holds: Some(u64::MAX),
+        ..Server::default()
+    };
+    let chain = connect(params, server);
+    let scan = chain.scan_used_addresses(&SEED, 0, 1).unwrap();
+    assert_eq!(scan.used.len(), 2);
+    assert_eq!(scan.total.confirmed, u64::MAX);
+    let both = BalanceSplit {
+        confirmed: u64::MAX,
+        pending: 1,
+    };
+    assert_eq!(both.total(), u64::MAX);
 }
 
 /// Navio names a spent coin by the hash of its output, with no index after it.

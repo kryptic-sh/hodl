@@ -9,12 +9,18 @@ use hodl_core::ChainId;
 /// Note: takes u64. ETH wei requires u128 — when EVM gets multi-row
 /// scans this helper will need widening alongside `BalanceSplit`.
 pub fn format_amount(atoms: u64, chain: ChainId) -> String {
+    // A balance cut to what fits, or a sum that stopped there: what is held is
+    // that or more.
+    let at_least = if atoms == u64::MAX { "at least " } else { "" };
     let d = chain.decimals();
     let scale = 10u64.pow(d);
     let whole = atoms / scale;
     let frac = atoms % scale;
     let ticker = chain.ticker();
-    format!("{whole}.{frac:0width$} {ticker}", width = d as usize)
+    format!(
+        "{at_least}{whole}.{frac:0width$} {ticker}",
+        width = d as usize
+    )
 }
 
 /// Format an ERC-20 / BEP-20 token balance as a human-readable decimal string.
@@ -65,6 +71,16 @@ pub(crate) fn parse_amount(text: &str, decimals: u32) -> Result<u128, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_balance_at_the_limit_is_said_to_be_at_least_that() {
+        // Two accounts of 10 ETH, summed as a scan sums them.
+        let account = 10_000_000_000_000_000_000u64;
+        assert_eq!(
+            format_amount(account.saturating_add(account), ChainId::Ethereum),
+            "at least 18.446744073709551615 ETH"
+        );
+    }
 
     #[test]
     fn btc_standard() {

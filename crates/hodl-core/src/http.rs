@@ -42,6 +42,16 @@ pub fn socks_proxy(url: &str) -> Result<ureq::Proxy> {
     ureq::Proxy::new(&url).map_err(|_| Error::Endpoint("tor.socks5 is not a proxy URL".into()))
 }
 
+/// The `host[:port]` of an endpoint URL, for logs and messages: the rest of it
+/// can carry an API key or a password.
+pub fn url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+}
+
 /// A request error as text, without the URL, which can carry an API key.
 pub fn error_without_url(e: ureq::Error) -> String {
     match e {

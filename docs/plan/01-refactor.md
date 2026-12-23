@@ -262,8 +262,8 @@ old module re-exports every public item.
     its path: the examples and the smoke workflow use it. A second commit lifts
     `TofuVerifier` out of `electrum_tls_config`.
 12. **`active_chain.rs`.** `connect.rs` (`try_endpoints`, `endpoint_url`,
-    `url_host`, `pin_first_use`, `electrum_connect`). Proven also by the pin and
-    URL tests in the module.
+    `pin_first_use`, `electrum_connect`). Proven also by the pin and URL tests
+    in the module.
 
 ### Cuts
 

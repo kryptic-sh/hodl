@@ -13,6 +13,12 @@ use crate::network::NetworkParams;
 use crate::rpc::EthRpcClient;
 use crate::tx::{Eip1559Tx, keccak256, sign};
 
+/// No account holding anything is taken at this index or past it, far above
+/// what a wallet comes to: a server that reports a balance for every address
+/// would otherwise have the scan walk on for ever. Small in the tests that reach
+/// it.
+const MAX_SCAN_ACCOUNTS: u32 = if cfg!(test) { 10 } else { 1_000 };
+
 /// Ethereum chain implementation (mainnet; BSC reuses this in M5).
 pub struct EthereumChain {
     params: NetworkParams,
@@ -40,8 +46,10 @@ impl EthereumChain {
     /// Serial — one `eth_getBalance` + N `eth_call` per account. No parallelism.
     ///
     /// On a per-account RPC failure the error propagates immediately (the caller
-    /// can surface it and stop). Per-token errors are non-fatal (returned as
-    /// `Err(…)` in the per-token result vec) consistent with `token_balances`.
+    /// can surface it and stop), as it does on a balance past the first
+    /// `MAX_SCAN_ACCOUNTS` accounts, which only a wrong server reports.
+    /// Per-token errors are non-fatal (returned as `Err(…)` in the per-token
+    /// result vec) consistent with `token_balances`.
     #[allow(clippy::type_complexity)]
     pub fn scan_accounts_streaming(
         &self,
@@ -60,6 +68,15 @@ impl EthereumChain {
             let native = self.rpc.eth_get_balance(&addr_str)?;
 
             let is_empty = native == 0;
+            if !is_empty && account >= MAX_SCAN_ACCOUNTS {
+                return Err(Error::Network(format!(
+                    "server {}: it says accounts past the first {MAX_SCAN_ACCOUNTS} hold {}; \
+                     list another server for {} in config.toml",
+                    self.rpc.server(),
+                    self.params.chain_id.ticker(),
+                    self.params.chain_id.display_name(),
+                )));
+            }
 
             if is_empty {
                 // Account 0 is always reported regardless.
@@ -260,6 +277,7 @@ impl Chain for EthereumChain {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
     use crate::rpc::JsonRpcTransport;
@@ -301,6 +319,25 @@ mod tests {
             amount: Amount::from_atoms(1, chain_id),
             fee,
         })
+    }
+
+    #[test]
+    fn a_scan_ends_when_every_account_is_said_to_hold_something() {
+        /// A node that does run out of them in the end, so that a scan with no
+        /// bound ends too.
+        struct Rich(AtomicU32);
+        impl JsonRpcTransport for Rich {
+            fn call(&self, _body: &str) -> Result<String> {
+                let asked = self.0.fetch_add(1, Ordering::Relaxed);
+                let wei = u32::from(asked < 4 * MAX_SCAN_ACCOUNTS);
+                Ok(format!(r#"{{"id":1,"result":"0x{wei:x}"}}"#))
+            }
+        }
+        let rpc = EthRpcClient::with_transport(Arc::new(Rich(AtomicU32::new(0))));
+        let chain = EthereumChain::new(NetworkParams::ETHEREUM_MAINNET, rpc);
+        let scanned = chain.scan_accounts_streaming(&[7; 64], 1, &[], &mut |_, _, _, _| {});
+        let why = scanned.unwrap_err().to_string();
+        assert!(why.contains("server (unnamed): "), "{why}");
     }
 
     #[test]
