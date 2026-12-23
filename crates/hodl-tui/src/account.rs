@@ -5,11 +5,11 @@
 //!
 //! ## Loading flow
 //!
-//! `start_load` spawns a background thread that opens the Electrum/RPC
-//! connection, runs a BIP-44 gap-limit scan (Bitcoin family) or derives a
-//! single address with its balance (EVM / Monero), and sends `ScanEvent`
-//! messages over a channel. The event loop polls via `poll_scan()` each
-//! iteration:
+//! `start_load` derives what the scan needs of the wallet, public keys and
+//! addresses alone (`ScanKeys`), and spawns a background thread that opens the
+//! Electrum/RPC connection, walks the addresses (Bitcoin family) or accounts
+//! (EVM) or asks about the one address (Monero), and sends `ScanEvent` messages
+//! over a channel. The event loop polls via `poll_scan()` each iteration:
 //! - `ScanEvent::Used(used)` → append to `partial_scan`; redraw immediately.
 //! - `ScanEvent::Done(scan)` → swap `partial_scan` into `scan`; clear pending.
 //! - `ScanEvent::Error(msg)` → set scan_error; clear pending.
@@ -23,7 +23,8 @@
 //! known. Only `R` (force resync) is blocked during a scan to avoid
 //! racing the in-flight one. Leaving the Accounts screen mid-scan
 //! drops the in-flight worker; returning kicks off a fresh scan
-//! (the cache prime keeps the summary card populated meanwhile).
+//! (the cache prime keeps the summary card populated meanwhile). A lock does
+//! not: the scan runs on, and is shown once the same wallet is unlocked.
 //!
 //! The summary card shows partial results (live count + running balance) while
 //! scanning, with a wall-clock spinner frame next to the numbers. The Addresses
@@ -47,11 +48,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use tracing::debug;
-use zeroize::Zeroize;
 
 use hodl_wallet::UnlockedWallet;
 
-use crate::active_chain::{ActiveChain, derivation_path, first_address};
+use crate::active_chain::{ActiveChain, ScanKeys, derivation_path, first_address};
 use crate::format;
 use crate::tofu_overlay::TofuMismatchInfo;
 
@@ -189,6 +189,9 @@ pub struct AccountState {
     /// Partial result accumulated from `ScanEvent::Used` events while
     /// `pending_scan` is `Some`. Promoted to `self.scan` on `ScanEvent::Done`.
     partial_scan: WalletScan,
+    /// The scan that finished for the chain on show, `None` until one has: see
+    /// [`finished_scan`](Self::finished_scan).
+    scanned: Option<Arc<WalletScan>>,
     /// Current retry attempt (1 = first attempt, increments on Reset).
     /// Surfaced in the status line so the user can see the wallet is
     /// failing over to a different Electrum server.
@@ -234,6 +237,7 @@ impl AccountState {
             completed_scan: None,
             pending_scan: None,
             partial_scan: WalletScan::default(),
+            scanned: None,
             scan_attempt: 0,
             picker: None,
             picker_chains: Vec::new(),
@@ -250,14 +254,30 @@ impl AccountState {
         }
     }
 
-    /// A scan that never ends, for as long as what is returned second is held.
-    /// The first is the flag that stops it.
+    /// A scan in flight until what is returned second is called with its result,
+    /// which is to be held till then. The first is the flag that stops it.
     #[cfg(test)]
-    pub(crate) fn hang_a_scan(&mut self) -> (Cancel, Box<dyn std::any::Any>) {
+    pub(crate) fn hang_a_scan(&mut self) -> (Cancel, Box<dyn FnOnce(WalletScan)>) {
         let (tx, rx) = mpsc::channel::<ScanEvent>();
         let cancel = Cancel::default();
         self.pending_scan = Some((rx, CancelOnDrop(cancel.clone())));
-        (cancel, Box::new(tx))
+        let finish = move |scan| tx.send(ScanEvent::Done(scan)).expect("still wanted");
+        (cancel, Box::new(finish))
+    }
+
+    /// The scan of this screen once it has finished, never a cached one: what a
+    /// send can draw on without walking the addresses again.
+    pub(crate) fn finished_scan(&self) -> Option<Arc<WalletScan>> {
+        self.scanned.clone()
+    }
+
+    /// Drop what was for the eyes of whoever was here, before the screen is
+    /// kept past a lock.
+    pub(crate) fn put_away(&mut self) {
+        self.picker = None;
+        self.flash = None;
+        // Not on screen until it is drawn again.
+        self.drawn_notice = None;
     }
 
     /// Returns `true` while a scan is in flight.
@@ -322,6 +342,7 @@ impl AccountState {
                 }
                 Ok(ScanEvent::Done(final_scan)) => {
                     self.scan = Some(final_scan.clone());
+                    self.scanned = Some(Arc::new(final_scan.clone()));
                     // Signal the App to persist this fresh snapshot to the
                     // on-disk cache.
                     self.completed_scan = Some(final_scan);
@@ -424,6 +445,7 @@ impl AccountState {
         self.scan_error = None;
         self.completed_scan = None;
         self.partial_scan = WalletScan::default();
+        self.scanned = None;
         self.in_flight_addresses.clear();
         self.token_rows = Vec::new();
         self.scan_attempt = 1;
@@ -433,9 +455,15 @@ impl AccountState {
         let config = self.config.clone();
         let gap_limit = config.chains.get(&chain).map(|c| c.gap_limit).unwrap_or(20);
 
-        // Extract seed bytes to move into the thread. [u8; 64] is Copy + Send;
-        // we zeroize the closure-captured copy explicitly before the thread exits.
-        let seed: [u8; 64] = *wallet.seed().as_bytes();
+        // The thread goes on past a lock, so it is given no seed.
+        let keys = match ScanKeys::derive(chain, wallet.seed().as_bytes(), gap_limit) {
+            Ok(keys) => keys,
+            Err(e) => {
+                self.scan_error = Some(format!("derive: {e}"));
+                self.pending_scan = None;
+                return;
+            }
+        };
         let known_hosts = Arc::clone(&self.known_hosts);
         let data_root = self.data_root.clone();
         let cancel = Cancel::default();
@@ -443,17 +471,13 @@ impl AccountState {
 
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            // Mutable rebinding so we can zeroize the actual captured array
-            // (not a fresh Copy) after the worker returns on every exit path.
-            let mut seed = seed;
             let ctx = ScanCtx {
                 config: &config,
                 known_hosts: &known_hosts,
                 data_root: &data_root,
                 cancel: &worker,
             };
-            scan_thread_streaming(chain, &ctx, &seed, gap_limit, 0, &tx);
-            seed.zeroize();
+            scan_thread_streaming(chain, &ctx, &keys, gap_limit, &tx);
         });
 
         self.pending_scan = Some((rx, CancelOnDrop(cancel)));
@@ -627,19 +651,11 @@ struct ScanCtx<'a> {
 /// followed by `ScanEvent::Done` to keep the consumer uniform.
 ///
 /// On any error, sends `ScanEvent::Error(msg)` and returns.
-///
-/// # Seed handling
-///
-/// The caller must zeroize `seed` after this function returns — the caller's
-/// thread owns the `[u8; 64]` and is responsible for the zeroize call on
-/// every exit path. The callback closure receives only `&UsedAddress` (no
-/// seed material).
 fn scan_thread_streaming(
     chain: ChainId,
     ctx: &ScanCtx<'_>,
-    seed: &[u8; 64],
+    keys: &ScanKeys,
     gap_limit: u32,
-    account: u32,
     tx: &std::sync::mpsc::Sender<ScanEvent>,
 ) {
     debug!("scan_thread_streaming for chain {:?}", chain);
@@ -655,7 +671,7 @@ fn scan_thread_streaming(
             let _ = tx.send(ScanEvent::Reset { attempt });
         }
 
-        let outcome = run_scan_attempt(chain, ctx, seed, gap_limit, account, tx);
+        let outcome = run_scan_attempt(chain, ctx, keys, gap_limit, tx);
         match outcome {
             AttemptResult::Done => return,
             AttemptResult::Fatal(msg) => {
@@ -668,8 +684,7 @@ fn scan_thread_streaming(
                 presented,
             } => {
                 // Security signal — surface the remediation overlay via a
-                // dedicated event rather than a plain error string. The seed
-                // is zeroized by the caller (the spawned thread) on return.
+                // dedicated event rather than a plain error string.
                 let _ = tx.send(ScanEvent::TofuMismatch {
                     host,
                     pinned,
@@ -695,9 +710,8 @@ fn scan_thread_streaming(
 fn run_scan_attempt(
     chain: ChainId,
     ctx: &ScanCtx<'_>,
-    seed: &[u8; 64],
+    keys: &ScanKeys,
     gap_limit: u32,
-    account: u32,
     tx: &std::sync::mpsc::Sender<ScanEvent>,
 ) -> AttemptResult {
     let active = match ActiveChain::from_chain_id(
@@ -715,8 +729,8 @@ fn run_scan_attempt(
         }
     };
 
-    match active {
-        ActiveChain::Bitcoin(btc_chain) => {
+    match (active, keys) {
+        (ActiveChain::Bitcoin(btc_chain), ScanKeys::Bitcoin(key)) => {
             let tx_disc = tx.clone();
             let mut on_discovered = |change: u32, index: u32, addr: &str| {
                 let _ = tx_disc.send(ScanEvent::AddressDiscovered {
@@ -736,8 +750,7 @@ fn run_scan_attempt(
                     });
                 };
             match btc_chain.scan_used_addresses_streaming(
-                seed,
-                account,
+                key,
                 gap_limit,
                 &mut on_discovered,
                 &mut on_completed,
@@ -749,7 +762,7 @@ fn run_scan_attempt(
                 Err(e) => retry::classify(chain, "scan", e),
             }
         }
-        ActiveChain::Ethereum(eth_chain, tokens) => {
+        (ActiveChain::Ethereum(eth_chain, tokens), ScanKeys::Ethereum(addresses)) => {
             // Multi-account gap walk: m/44'/60'/N'/0/0 from N=0.
             // Account 0 always reported; gap walk continues until gap_limit
             // consecutive empty accounts stop it.
@@ -759,7 +772,7 @@ fn run_scan_attempt(
             let mut final_scan = hodl_chain_bitcoin::WalletScan::default();
 
             let scan_result = eth_chain.scan_accounts_streaming(
-                seed,
+                addresses,
                 gap_limit,
                 &tokens,
                 &mut |acct, addr_str, native_wei, token_results| {
@@ -796,13 +809,13 @@ fn run_scan_attempt(
                 Err(e) => retry::classify(chain, "scan", e),
             }
         }
-        ActiveChain::Monero(xmr_chain) => single_address_scan(chain, tx, || {
-            let addr = xmr_chain
-                .derive(seed, account, 0)
-                .map_err(|e| (e, "derive"))?;
-            let amount = xmr_chain.balance(&addr).map_err(|e| (e, "balance"))?;
-            Ok((addr.as_str().to_string(), amount.atoms() as u64))
-        }),
+        (ActiveChain::Monero(xmr_chain), ScanKeys::Monero(address)) => {
+            single_address_scan(chain, tx, || {
+                let amount = xmr_chain.balance(address).map_err(|e| (e, "balance"))?;
+                Ok((address.as_str().to_string(), amount.atoms() as u64))
+            })
+        }
+        _ => unreachable!("the chain and its keys are of one ChainId"),
     }
 }
 
@@ -1397,7 +1410,8 @@ mod tests {
             cancel: &cancel,
         };
         let (tx, _rx) = mpsc::channel();
-        scan_thread_streaming(ChainId::Bitcoin, &ctx, &[7; 64], 20, 0, &tx);
+        let keys = ScanKeys::derive(ChainId::Bitcoin, &[7; 64], 20).unwrap();
+        scan_thread_streaming(ChainId::Bitcoin, &ctx, &keys, 20, &tx);
 
         let wait = Duration::from_secs(10);
         assert_eq!(seen.recv_timeout(wait).unwrap(), "", "a request was sent");

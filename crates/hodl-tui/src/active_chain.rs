@@ -5,7 +5,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hodl_chain_bitcoin::electrum::{ElectrumClient, Pin, Utxo};
-use hodl_chain_bitcoin::{BitcoinChain, InputHint, NetworkParams as BtcNetworkParams};
+use hodl_chain_bitcoin::{
+    AccountPublicKey, BitcoinChain, InputHint, NetworkParams as BtcNetworkParams, WalletScan,
+};
 use hodl_chain_ethereum::{
     EthRpcClient, EthereumChain, NetworkParams as EthNetworkParams, unsigned_fields,
 };
@@ -207,12 +209,19 @@ impl ActiveChain {
         account: u32,
         params: &SendParams,
         opts: SendOpts,
+        known: Option<&WalletScan>,
     ) -> Result<(PreparedSend, Summary)> {
         let chain = self.chain_id();
         match self {
             ActiveChain::Bitcoin(c) => {
-                let built =
-                    c.build_tx_multi_source(seed, account, params, opts.rbf, opts.gap_limit)?;
+                let built = c.build_tx_multi_source(
+                    seed,
+                    account,
+                    params,
+                    opts.rbf,
+                    opts.gap_limit,
+                    known,
+                )?;
                 let amount = params.amount.atoms();
                 let fee = u128::from(built.fee_sats);
                 let tenths = fee * 10 / u128::from(built.vsize.max(1));
@@ -377,6 +386,34 @@ pub fn derivation_path(id: ChainId, account: u32, index: u32) -> String {
         _ => BitcoinChain::default_send_purpose(id).number(),
     };
     format!("m/{purpose}'/{}'/{account}'/0/{index}", id.slip44())
+}
+
+/// What a scan is given of the wallet: public keys and addresses alone. It runs
+/// on past a lock, so nothing here can spend, and no seed or private key goes to
+/// its thread.
+pub(crate) enum ScanKeys {
+    /// The Bitcoin family: the account's public key.
+    Bitcoin(AccountPublicKey),
+    /// Ethereum and BNB Smart Chain: the addresses of the accounts.
+    Ethereum(Vec<String>),
+    Monero(Address),
+}
+
+impl ScanKeys {
+    /// The keys for a scan of `id`, of the account hodl sends from.
+    pub(crate) fn derive(id: ChainId, seed: &[u8; 64], gap_limit: u32) -> Result<Self> {
+        Ok(match id {
+            ChainId::Ethereum | ChainId::BscMainnet => {
+                Self::Ethereum(EthereumChain::scan_addresses(seed, gap_limit)?)
+            }
+            ChainId::Monero => Self::Monero(first_address(id, seed)?),
+            _ => {
+                let purpose = BitcoinChain::default_send_purpose(id);
+                let params = btc_network_params(id);
+                Self::Bitcoin(AccountPublicKey::derive(seed, purpose, &params, 0)?)
+            }
+        })
+    }
 }
 
 /// The first receive address of `id`'s first account. No server is asked.

@@ -11,5 +11,5 @@ pub use chain::{
     BalanceSplit, BitcoinChain, InputHint, SEQUENCE_FINAL, SEQUENCE_RBF, Selection, UsedAddress,
     WalletScan, check_sendable,
 };
-pub use derive::Purpose;
+pub use derive::{AccountPublicKey, Purpose};
 pub use network::NetworkParams;

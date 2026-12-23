@@ -87,6 +87,10 @@ pub struct App {
     scan_cache: Option<ScanCache>,
     /// Broadcasts that outlived their Send screen. Locking keeps them.
     broadcasts: LeftBroadcasts,
+    /// The Accounts screen of a scan that was running at a lock, with the name
+    /// of its wallet, to be shown if that wallet is the next one unlocked. It
+    /// holds nothing that can spend.
+    parked: Option<(String, Box<AccountState>)>,
 }
 
 impl App {
@@ -109,6 +113,7 @@ impl App {
             known_hosts,
             scan_cache: None,
             broadcasts: LeftBroadcasts::default(),
+            parked: None,
         })
     }
 
@@ -136,6 +141,7 @@ impl App {
             known_hosts,
             scan_cache: None,
             broadcasts: LeftBroadcasts::default(),
+            parked: None,
         })
     }
 
@@ -163,6 +169,7 @@ impl App {
             known_hosts,
             scan_cache: None,
             broadcasts: LeftBroadcasts::default(),
+            parked: None,
         })
     }
 
@@ -189,6 +196,7 @@ impl App {
             known_hosts,
             scan_cache: None,
             broadcasts: LeftBroadcasts::default(),
+            parked: None,
         })
     }
 
@@ -221,20 +229,7 @@ impl App {
                         LockOutcome::Quit => return Ok(()),
                         LockOutcome::AutoLocked => continue,
                         LockOutcome::SwitchWallet(name) => {
-                            // Re-lock: discard current unlocked state, load the new vault.
-                            self.unlocked = None;
-                            self.scan_cache = None;
-                            match Wallet::open(&self.data_root, &name) {
-                                Ok(w) => {
-                                    self.wallet = Some(w);
-                                    self.screen = Screen::Lock;
-                                }
-                                Err(e) => {
-                                    // Fall back to original wallet; lock screen will display
-                                    // nothing special, so just log and continue.
-                                    tracing::warn!("switch wallet failed: {e}");
-                                }
-                            }
+                            self.switch_wallet(&name);
                             continue;
                         }
                         LockOutcome::Unlocked(u) => self.enter_unlocked(u),
@@ -998,6 +993,26 @@ impl App {
         locks
     }
 
+    /// Show the lock screen of the wallet `name` in place of this one's.
+    fn switch_wallet(&mut self, name: &str) {
+        // Re-lock: discard current unlocked state, load the new vault.
+        self.unlocked = None;
+        self.scan_cache = None;
+        match Wallet::open(&self.data_root, name) {
+            Ok(w) => {
+                // The other wallet's scan stops here.
+                self.parked = None;
+                self.wallet = Some(w);
+                self.screen = Screen::Lock;
+            }
+            Err(e) => {
+                // Fall back to original wallet; lock screen will display
+                // nothing special, so just log and continue.
+                tracing::warn!("switch wallet failed: {e}");
+            }
+        }
+    }
+
     /// Go on to the Accounts screen with the wallet just opened.
     fn enter_unlocked(&mut self, unlocked: UnlockedWallet) {
         // The lock screen kept its own deadline: this one is as old as the last
@@ -1010,8 +1025,12 @@ impl App {
             let key = unlocked.cache_key();
             self.scan_cache = Some(ScanCache::open(&self.data_root, &wallet.name, key));
         }
+        let parked = self.parked.take().filter(|(of, _)| *of == unlocked.name);
         self.unlocked = Some(unlocked);
-        self.enter_accounts();
+        match parked {
+            Some((_, accounts)) => self.screen = Screen::Accounts(accounts),
+            None => self.enter_accounts(),
+        }
     }
 
     /// Take in the broadcasts that have ended, for the Accounts screen.
@@ -1023,13 +1042,15 @@ impl App {
     }
 
     fn open_send(&mut self, chain: ChainId, account: u32, total_balance_sats: u64) {
-        // This send is new: drop the outcomes the user has had on screen.
-        if let Screen::Accounts(s) = &self.screen
-            && let Some(drawn) = &s.drawn_notice
-        {
-            self.broadcasts.dismiss(drawn);
+        let mut scanned = None;
+        if let Screen::Accounts(s) = &self.screen {
+            scanned = s.finished_scan();
+            // This send is new: drop the outcomes the user has had on screen.
+            if let Some(drawn) = &s.drawn_notice {
+                self.broadcasts.dismiss(drawn);
+            }
         }
-        let send_state = SendState::new(
+        let mut send_state = SendState::new(
             chain,
             account,
             total_balance_sats,
@@ -1037,6 +1058,7 @@ impl App {
             Arc::clone(&self.known_hosts),
             self.data_root.clone(),
         );
+        send_state.reuse_scan(scanned);
         self.screen = Screen::Send(Box::new(send_state));
     }
 
@@ -1095,12 +1117,22 @@ impl App {
         {
             self.broadcasts.tell(report);
         }
+        let wallet = self.unlocked.as_ref().map(|u| u.name.clone());
+        // Dropped where it is, which wipes the seed there.
         self.unlocked = None;
         // Drop the per-wallet cache. `ScanCache::Drop` zeroizes the
         // cache key — the on-disk blobs remain (they re-decrypt on
         // the next unlock).
         self.scan_cache = None;
-        self.screen = Screen::Lock;
+        // A scan has public data alone, so it goes on past the lock.
+        let screen = std::mem::replace(&mut self.screen, Screen::Lock);
+        if let Screen::Accounts(mut accounts) | Screen::Addresses { mut accounts, .. } = screen
+            && accounts.is_scanning()
+            && let Some(wallet) = wallet
+        {
+            accounts.put_away();
+            self.parked = Some((wallet, accounts));
+        }
         self.idle.restart();
         self.help_overlay = None;
         self.tofu_overlay = None;
@@ -1143,6 +1175,7 @@ fn idle_timeout_from_config(config: &Config) -> Duration {
 mod tests {
     use std::sync::mpsc::Sender;
 
+    use hodl_chain_bitcoin::WalletScan;
     use hodl_core::Cancel;
 
     use super::*;
@@ -1162,6 +1195,7 @@ mod tests {
             known_hosts: Arc::default(),
             scan_cache: None,
             broadcasts: LeftBroadcasts::default(),
+            parked: None,
         }
     }
 
@@ -1200,17 +1234,67 @@ mod tests {
         assert!(matches!(app.screen, Screen::Lock));
     }
 
-    #[test]
-    fn the_accounts_screen_locks_while_a_scan_runs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut app = app(tmp.path());
+    /// A wallet called `name`, its password "pw".
+    fn wallet(data_root: &Path, name: &str) -> Wallet {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon \
+                      abandon abandon abandon about";
+        let kdf = hodl_wallet::vault::KdfParams::testing();
+        Wallet::create(data_root, name, phrase, "", b"pw", kdf).unwrap()
+    }
+
+    /// Unlock `wallet`, start a scan and let the deadline pass on the Accounts
+    /// screen. Returns what [`AccountState::hang_a_scan`] does.
+    fn lock_during_a_scan(app: &mut App, wallet: &Wallet) -> (Cancel, Box<dyn FnOnce(WalletScan)>) {
+        app.unlocked = Some(wallet.unlock(b"pw").unwrap());
         let mut accounts = app.make_accounts();
-        let (scan, _running) = accounts.hang_a_scan();
+        let scan = accounts.hang_a_scan();
         app.screen = Screen::Accounts(Box::new(accounts));
         app.idle.set_timeout(Duration::from_millis(50));
         std::thread::sleep(Duration::from_millis(60));
         app.run(&mut terminal()).expect("locked");
         assert!(matches!(app.screen, Screen::Lock));
+        scan
+    }
+
+    #[test]
+    fn a_scan_goes_on_past_the_lock_and_is_shown_after_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let wallet = wallet(tmp.path(), "w");
+        let (scan, finish) = lock_during_a_scan(&mut app, &wallet);
+        assert!(scan.check().is_ok(), "the lock stopped it");
+        let mut found = WalletScan::default();
+        found.total.confirmed = 7;
+        finish(found);
+        app.enter_unlocked(wallet.unlock(b"pw").unwrap());
+        let Screen::Accounts(s) = &mut app.screen else {
+            panic!("not on Accounts");
+        };
+        assert!(s.poll_scan());
+        assert_eq!(s.finished_scan().unwrap().total.confirmed, 7);
+    }
+
+    #[test]
+    fn switching_wallets_drops_the_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let first = wallet(tmp.path(), "w");
+        wallet(tmp.path(), "other");
+        let (scan, _running) = lock_during_a_scan(&mut app, &first);
+        app.switch_wallet("other");
+        assert!(scan.check().is_err(), "the scan goes on");
+    }
+
+    #[test]
+    fn a_scan_is_not_shown_to_another_wallet() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        // No server is asked.
+        app.config.chains.clear();
+        let first = wallet(tmp.path(), "w");
+        let other = wallet(tmp.path(), "other");
+        let (scan, _running) = lock_during_a_scan(&mut app, &first);
+        app.enter_unlocked(other.unlock(b"pw").unwrap());
         assert!(scan.check().is_err(), "the scan goes on");
     }
 
@@ -1266,11 +1350,7 @@ mod tests {
         let mut app = app(tmp.path());
         // No server is asked.
         app.config.chains.clear();
-        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon \
-                      abandon abandon abandon about";
-        let kdf = hodl_wallet::vault::KdfParams::testing();
-        let wallet = Wallet::create(tmp.path(), "w", phrase, "", b"pw", kdf).unwrap();
-        let unlocked = wallet.unlock(b"pw").unwrap();
+        let unlocked = wallet(tmp.path(), "w").unlock(b"pw").unwrap();
         app.idle.set_timeout(Duration::from_secs(1));
         std::thread::sleep(Duration::from_millis(1100));
         app.enter_unlocked(unlocked);

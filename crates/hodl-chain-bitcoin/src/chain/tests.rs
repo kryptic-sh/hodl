@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
@@ -33,6 +35,8 @@ struct Server {
     used_histories: u32,
     /// What it says each funded address holds, 1 sat if nothing.
     holds: Option<u64>,
+    /// How many requests it has read.
+    asked: Arc<AtomicUsize>,
 }
 
 /// Write `reply` as one line, in one piece.
@@ -50,6 +54,7 @@ fn connect(params: NetworkParams, mut server: Server) -> BitcoinChain {
         let mut funded = None;
         for request in requests.lines() {
             let request: Value = serde_json::from_str(&request.unwrap()).unwrap();
+            server.asked.fetch_add(1, Ordering::Relaxed);
             let asked = request["params"][0].as_str().unwrap_or_default().to_owned();
             let mut mine = || *funded.get_or_insert_with(|| asked.clone()) == asked;
             let change = server
@@ -108,6 +113,17 @@ fn coin(tx_hash: &str, tx_pos: u32, value: u64) -> Value {
 
 /// Build a send of `amount` back to the wallet at `fee`.
 fn build(chain: &BitcoinChain, amount: u64, fee: FeeRate) -> Result<(Vec<Utxo>, u64)> {
+    let built = build_on(chain, None, amount, fee)?;
+    Ok((built.utxos, built.change_sats))
+}
+
+/// [`build`], with what a finished scan found.
+fn build_on(
+    chain: &BitcoinChain,
+    known: Option<&WalletScan>,
+    amount: u64,
+    fee: FeeRate,
+) -> Result<Selection> {
     let params = &chain.params;
     let to = derive_address(&SEED, chain.purpose, params, 0, 0, 5)?;
     let send = SendParams {
@@ -116,8 +132,28 @@ fn build(chain: &BitcoinChain, amount: u64, fee: FeeRate) -> Result<(Vec<Utxo>, 
         amount: Amount::from_atoms(amount.into(), params.chain_id),
         fee,
     };
-    let built = chain.build_tx_multi_source(&SEED, 0, &send, false, 1)?;
-    Ok((built.utxos, built.change_sats))
+    chain.build_tx_multi_source(&SEED, 0, &send, false, 1, known)
+}
+
+/// An address of the first account as a scan reports it.
+fn found(params: &NetworkParams, change: u32, index: u32, confirmed: u64) -> UsedAddress {
+    UsedAddress {
+        account: 0,
+        index,
+        change,
+        address: derive_address(&SEED, Purpose::Bip84, params, 0, change, index).unwrap(),
+        balance: BalanceSplit {
+            confirmed,
+            pending: 0,
+        },
+    }
+}
+
+fn scan_of(used: Vec<UsedAddress>) -> WalletScan {
+    WalletScan {
+        used,
+        ..WalletScan::default()
+    }
 }
 
 fn rate(sats: u64) -> FeeRate {
@@ -481,6 +517,53 @@ fn first_change(params: &NetworkParams, purpose: Purpose) -> (String, Vec<u8>, [
 }
 
 #[test]
+fn a_send_on_a_finished_scan_does_not_walk_it_again() {
+    let params = NetworkParams::BITCOIN_MAINNET;
+    // A coin past a run of unused addresses, which no walk would get to.
+    let pubkey = derive_xprv(&SEED, Purpose::Bip84, &params, 0, 1, 7)
+        .unwrap()
+        .public_key()
+        .to_bytes();
+    let hash = hash160(&pubkey);
+    let (txid, raw) = previous(&purpose_script(Purpose::Bip84, &hash), HELD, 1);
+    let server = Server {
+        change_coins: Some((p2wpkh_scripthash(&hash), vec![coin(&txid, 0, HELD)])),
+        previous: HashMap::from([(txid, raw)]),
+        ..Server::default()
+    };
+    let asked = Arc::clone(&server.asked);
+    // Receive addresses since emptied, and the change address with the coin.
+    let mut used: Vec<_> = (0..30).map(|index| found(&params, 0, index, 0)).collect();
+    used.push(found(&params, 1, 7, HELD));
+    let known = scan_of(used);
+
+    let chain = connect(params, server);
+    let built = build_on(&chain, Some(&known), 100_000_000, rate(10)).unwrap();
+    assert_eq!((built.hints[0].change, built.hints[0].index), (1, 7));
+    let asked = asked.load(Ordering::Relaxed);
+    assert!(asked < known.used.len(), "{asked} requests");
+}
+
+/// A send since the scan leaves its change on the first change address, though
+/// the scan may have seen only later ones used.
+#[test]
+fn a_send_on_a_finished_scan_finds_change_left_since() {
+    let params = NetworkParams::BITCOIN_MAINNET;
+    let (scripthash, script, _) = first_change(&params, Purpose::Bip84);
+    let (txid, raw) = previous(&script, HELD, 1);
+    let server = Server {
+        change_coins: Some((scripthash, vec![coin(&txid, 0, HELD)])),
+        previous: HashMap::from([(txid, raw)]),
+        ..Server::default()
+    };
+    let known = scan_of(vec![found(&params, 1, 3, 0)]);
+
+    let chain = connect(params, server);
+    let built = build_on(&chain, Some(&known), 100_000_000, rate(10)).unwrap();
+    assert_eq!((built.hints[0].change, built.hints[0].index), (1, 0));
+}
+
+#[test]
 fn a_coin_on_the_change_branch_is_spent() {
     for params in [
         NetworkParams::BITCOIN_MAINNET,
@@ -505,7 +588,7 @@ fn a_coin_on_the_change_branch_is_spent() {
             fee: rate(10),
         };
         let chain = connect(params, server);
-        let built = chain.build_tx_multi_source(&SEED, 0, &send, false, 1);
+        let built = chain.build_tx_multi_source(&SEED, 0, &send, false, 1, None);
         let built = built.unwrap_or_else(|e| panic!("{chain_id:?}: {e}"));
         let hints = &built.hints;
         assert_eq!((hints.len(), hints[0].change, hints[0].index), (1, 1, 0));
@@ -557,7 +640,7 @@ fn a_legacy_send_pays_the_rate_for_its_size() {
                 fee: rate(per_byte),
             };
             let built = chain
-                .build_tx_multi_source(&SEED, 0, &send, false, 1)
+                .build_tx_multi_source(&SEED, 0, &send, false, 1, None)
                 .unwrap();
             assert_eq!(built.utxos.len(), count as usize);
             let fee = HELD * u64::from(count) - amount - built.change_sats;
@@ -644,7 +727,7 @@ fn a_built_send_says_what_it_pays_and_leaves() {
         fee: rate(1_000),
     };
     let built = chain
-        .build_tx_multi_source(&SEED, 0, &send, false, 1)
+        .build_tx_multi_source(&SEED, 0, &send, false, 1, None)
         .unwrap();
     assert_eq!((built.vsize, built.fee_sats), (226, 226_000));
     assert_eq!(built.change_sats, HELD - HELD / 2 - 226_000);

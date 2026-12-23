@@ -1,4 +1,4 @@
-use bip32::{DerivationPath, XPrv};
+use bip32::{ChildNumber, DerivationPath, XPrv, XPub};
 use hodl_core::ChainId;
 use hodl_core::error::{Error, Result};
 
@@ -101,6 +101,61 @@ pub fn derive_xprv(
     XPrv::derive_from_path(seed, &parsed).map_err(|e| Error::Chain(format!("key derivation: {e}")))
 }
 
+/// The public half of an account key, `m/purpose'/coin'/account'`. It gives
+/// every address of the account and can spend from none, so it is what a scan
+/// that outlives a lock is given.
+#[derive(Clone, Debug)]
+pub struct AccountPublicKey {
+    xpub: XPub,
+    purpose: Purpose,
+    account: u32,
+}
+
+impl AccountPublicKey {
+    /// The key of `account` from a 64-byte BIP-39 seed. `Error::Codec` where
+    /// the chain of `params` has no such purpose.
+    pub fn derive(
+        seed: &[u8; 64],
+        purpose: Purpose,
+        params: &NetworkParams,
+        account: u32,
+    ) -> Result<Self> {
+        validate_purpose(purpose, params)?;
+        let coin = params.chain_id.slip44();
+        let path: DerivationPath = format!("m/{}'/{coin}'/{account}'", purpose.number())
+            .parse()
+            .map_err(|e: bip32::Error| Error::Chain(format!("derivation path: {e}")))?;
+        let xprv = XPrv::derive_from_path(seed, &path)
+            .map_err(|e| Error::Chain(format!("key derivation: {e}")))?;
+        Ok(Self {
+            xpub: xprv.public_key(),
+            purpose,
+            account,
+        })
+    }
+
+    pub fn account(&self) -> u32 {
+        self.account
+    }
+
+    /// The address at `change` / `index`, on the chain the key was derived for,
+    /// which `params` is to be of.
+    pub fn address(&self, params: &NetworkParams, change: u32, index: u32) -> Result<String> {
+        let child = |key: &XPub, number| {
+            ChildNumber::new(number, false)
+                .and_then(|number| key.derive_child(number))
+                .map_err(|e| Error::Chain(format!("key derivation: {e}")))
+        };
+        let xpub = child(&child(&self.xpub, change)?, index)?;
+        match self.purpose {
+            Purpose::Bip44 => address::p2pkh(&xpub, params),
+            Purpose::Bip49 => address::p2sh_p2wpkh(&xpub, params),
+            Purpose::Bip84 => address::p2wpkh(&xpub, params),
+            Purpose::Bip86 => address::p2tr(&xpub, params),
+        }
+    }
+}
+
 /// Derive an address from a 64-byte BIP-39 seed for the given purpose and
 /// network at the specified account / change / index.
 ///
@@ -115,21 +170,7 @@ pub fn derive_address(
     change: u32,
     index: u32,
 ) -> Result<String> {
-    validate_purpose(purpose, params)?;
-    let coin = params.chain_id.slip44();
-    let path_s = path_str(purpose.number(), coin, account, change, index);
-    let parsed: DerivationPath = path_s
-        .parse()
-        .map_err(|e: bip32::Error| Error::Chain(format!("derivation path: {e}")))?;
-    let xprv = XPrv::derive_from_path(seed, &parsed)
-        .map_err(|e| Error::Chain(format!("key derivation: {e}")))?;
-    let xpub = xprv.public_key();
-    match purpose {
-        Purpose::Bip44 => address::p2pkh(&xpub, params),
-        Purpose::Bip49 => address::p2sh_p2wpkh(&xpub, params),
-        Purpose::Bip84 => address::p2wpkh(&xpub, params),
-        Purpose::Bip86 => address::p2tr(&xpub, params),
-    }
+    AccountPublicKey::derive(seed, purpose, params, account)?.address(params, change, index)
 }
 
 #[cfg(test)]
@@ -150,6 +191,18 @@ mod tests {
         assert_eq!(bip49_path(0, 0, 0, 0), "m/49'/0'/0'/0/0");
         assert_eq!(bip84_path(0, 0, 0, 0), "m/84'/0'/0'/0/0");
         assert_eq!(bip86_path(0, 0, 0, 0), "m/86'/0'/0'/0/0");
+    }
+
+    #[test]
+    fn an_account_key_gives_the_addresses_the_seed_does() {
+        let seed = seed_bytes();
+        let params = NetworkParams::BITCOIN_MAINNET;
+        let key = AccountPublicKey::derive(&seed, Purpose::Bip84, &params, 0).unwrap();
+        let xprv = derive_xprv(&seed, Purpose::Bip84, &params, 0, 1, 7).unwrap();
+        assert_eq!(
+            key.address(&params, 1, 7).unwrap(),
+            address::p2wpkh(&xprv.public_key(), &params).unwrap()
+        );
     }
 
     #[test]

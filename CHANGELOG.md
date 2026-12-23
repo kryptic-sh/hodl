@@ -17,6 +17,14 @@ and this project adheres to
   send. A `y` given more than a minute after the send was built builds it again
   and shows the new one. The form's button is now "Review & send".
 
+### Changed
+
+- A send built once the scan on Accounts has finished no longer walks every
+  address again, which for a large wallet over Tor could outlast the idle lock.
+  It asks about the addresses that held something and the ones hodl hands out,
+  and looks past the last one used. Coins paid since to another address that was
+  empty then are picked up after a rescan (`R`).
+
 ### Fixed
 
 - hodl spends its own change on Bitcoin, Litecoin, Dogecoin and Bitcoin Cash. It
@@ -67,7 +75,9 @@ and this project adheres to
   only: Addresses, Receive, Send, Settings and the address book stayed open for
   as long as hodl ran. A running scan or build no longer puts it off, and time
   the computer sleeps counts. A send not yet confirmed is dropped; one you have
-  confirmed goes on, and Accounts says how it ended after you unlock.
+  confirmed goes on, and Accounts says how it ended after you unlock. A scan
+  goes on too, with public keys and addresses alone, and is shown once you
+  unlock the same wallet.
 - The lock screen forgets a half-typed password after the idle time. It said it
   had locked and left the password in the field.
 - Create and Restore hide the mnemonic after the idle time, until a key is

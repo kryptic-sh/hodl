@@ -35,6 +35,15 @@ impl EthereumChain {
         TxId(format!("0x{}", hex::encode(keccak256(&signed.raw))))
     }
 
+    /// The addresses a scan can come to ask about, from account 0 on. Account
+    /// keys are hardened, so they are derived before the scan starts, which then
+    /// needs no seed.
+    pub fn scan_addresses(seed: &[u8; 64], gap_limit: u32) -> Result<Vec<String>> {
+        // As far as a used account may lie, and the empty ones looked at past it.
+        let count = MAX_SCAN_ACCOUNTS + gap_limit.min(MAX_SCAN_ACCOUNTS) + 1;
+        derive::account_addresses(seed, count)
+    }
+
     /// Walk the account axis at `m/44'/60'/N'/0/0` from N=0 until `gap_limit`
     /// consecutive empty accounts. Calls `on_account` for each non-empty account
     /// (and unconditionally for account 0). "Empty" = native balance == 0;
@@ -50,22 +59,22 @@ impl EthereumChain {
     /// `MAX_SCAN_ACCOUNTS` accounts, which only a wrong server reports.
     /// Per-token errors are non-fatal (returned as `Err(…)` in the per-token
     /// result vec) consistent with `token_balances`.
+    ///
+    /// `addresses` are those of [`scan_addresses`](Self::scan_addresses).
     #[allow(clippy::type_complexity)]
     pub fn scan_accounts_streaming(
         &self,
-        seed: &[u8; 64],
+        addresses: &[String],
         gap_limit: u32,
         tokens: &[TokenSpec],
         on_account: &mut dyn FnMut(u32, String, u128, Vec<(TokenSpec, Result<u128>)>),
     ) -> Result<()> {
         let mut empty_run = 0u32;
-        let mut account = 0u32;
 
-        loop {
-            let addr_str = derive::derive_address(seed, account, 0)?;
+        for (account, addr_str) in (0u32..).zip(addresses) {
             debug!("eth scan account={account}");
 
-            let native = self.rpc.eth_get_balance(&addr_str)?;
+            let native = self.rpc.eth_get_balance(addr_str)?;
 
             let is_empty = native == 0;
             if !is_empty && account >= MAX_SCAN_ACCOUNTS {
@@ -87,7 +96,7 @@ impl EthereumChain {
                         let holder = Address::new(addr_str.clone(), self.params.chain_id);
                         self.token_balances(&holder, tokens)
                     };
-                    on_account(account, addr_str, native, token_results);
+                    on_account(account, addr_str.clone(), native, token_results);
                 }
 
                 empty_run += 1;
@@ -102,10 +111,8 @@ impl EthereumChain {
                 } else {
                     self.token_balances(&holder, tokens)
                 };
-                on_account(account, addr_str, native, token_results);
+                on_account(account, addr_str.clone(), native, token_results);
             }
-
-            account += 1;
         }
 
         Ok(())
@@ -335,7 +342,8 @@ mod tests {
         }
         let rpc = EthRpcClient::with_transport(Arc::new(Rich(AtomicU32::new(0))));
         let chain = EthereumChain::new(NetworkParams::ETHEREUM_MAINNET, rpc);
-        let scanned = chain.scan_accounts_streaming(&[7; 64], 1, &[], &mut |_, _, _, _| {});
+        let addresses = EthereumChain::scan_addresses(&[7; 64], 1).unwrap();
+        let scanned = chain.scan_accounts_streaming(&addresses, 1, &[], &mut |_, _, _, _| {});
         let why = scanned.unwrap_err().to_string();
         assert!(why.contains("server (unnamed): "), "{why}");
     }

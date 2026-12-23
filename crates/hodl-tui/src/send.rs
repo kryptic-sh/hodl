@@ -49,7 +49,7 @@ use hjkl_form::{
     Validator,
 };
 use hjkl_picker::{PickerAction, PickerEvent, PickerLogic};
-use hodl_chain_bitcoin::{NetworkParams as BtcNetworkParams, check_sendable};
+use hodl_chain_bitcoin::{NetworkParams as BtcNetworkParams, WalletScan, check_sendable};
 use hodl_config::{AddressBook, Config, ConfigError, Contact, KnownHosts};
 use hodl_core::{Address, Amount, Cancel, CancelOnDrop, ChainId, FeeRate, TxId};
 use ratatui::Terminal;
@@ -376,6 +376,8 @@ pub struct SendState {
     requoted: bool,
     /// How the last broadcast ended, for as long as this screen says so.
     report: Option<String>,
+    /// The finished scan of this account, for a build not to walk it again.
+    known: Option<Arc<WalletScan>>,
     /// Stops the build thread when the screen is left, so it does not go on
     /// connecting. A broadcast has a flag of its own.
     cancel: CancelOnDrop,
@@ -402,6 +404,12 @@ impl SendState {
             data_root,
             book,
         )
+    }
+
+    /// Have the builds of this send draw on `scan`, a finished one of this
+    /// account.
+    pub(crate) fn reuse_scan(&mut self, scan: Option<Arc<WalletScan>>) {
+        self.known = scan;
     }
 
     fn with_book(
@@ -432,6 +440,7 @@ impl SendState {
             flash,
             requoted: false,
             report: None,
+            known: None,
             cancel: CancelOnDrop::default(),
         }
     }
@@ -798,6 +807,7 @@ impl SendState {
         let known_hosts = Arc::clone(&self.known_hosts);
         let data_root = self.data_root.clone();
         let cancel = self.cancel.0.clone();
+        let known = self.known.clone();
 
         let (tx, rx) = mpsc::channel();
         let build_attempt = Arc::new(AtomicU32::new(1));
@@ -813,6 +823,7 @@ impl SendState {
                 custom_fee_sats,
                 rbf,
                 chain_cfg.gap_limit,
+                known.as_deref(),
                 &known_hosts,
                 &data_root,
                 &cancel,
@@ -846,6 +857,7 @@ fn build_thread(
     custom_fee_sats: Option<u64>,
     rbf: bool,
     gap_limit: u32,
+    known: Option<&WalletScan>,
     known_hosts: &Arc<Mutex<KnownHosts>>,
     data_root: &std::path::Path,
     cancel: &Cancel,
@@ -865,6 +877,7 @@ fn build_thread(
             custom_fee_sats,
             rbf,
             gap_limit,
+            known,
             known_hosts,
             data_root,
             cancel,
@@ -909,6 +922,7 @@ fn try_build_once(
     custom_fee_sats: Option<u64>,
     rbf: bool,
     gap_limit: u32,
+    known: Option<&WalletScan>,
     known_hosts: &Arc<Mutex<KnownHosts>>,
     data_root: &std::path::Path,
     cancel: &Cancel,
@@ -941,7 +955,8 @@ fn try_build_once(
     };
 
     debug!("build_send for account {account} on {chain:?}");
-    match active.build_send(seed, account, &send_params, SendOpts { rbf, gap_limit }) {
+    let opts = SendOpts { rbf, gap_limit };
+    match active.build_send(seed, account, &send_params, opts, known) {
         Ok((prepared, summary)) => SendAttempt::Done(Quote {
             send_params,
             prepared,
@@ -2090,6 +2105,7 @@ mod tests {
             None,
             false,
             1,
+            None,
             &Arc::new(Mutex::new(KnownHosts::default())),
             data_root.path(),
             &Cancel::default(),
@@ -2228,6 +2244,7 @@ mod tests {
             None,
             false,
             1,
+            None,
             &Arc::new(Mutex::new(KnownHosts::default())),
             data_root.path(),
             &Cancel::default(),
@@ -2272,6 +2289,7 @@ mod tests {
             None,
             false,
             1,
+            None,
             &Arc::new(Mutex::new(KnownHosts::default())),
             data_root.path(),
             &Cancel::default(),

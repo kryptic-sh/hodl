@@ -10,7 +10,7 @@ use hodl_core::{
     UnsignedTx,
 };
 
-use crate::derive::{Purpose, derive_address, derive_xprv};
+use crate::derive::{AccountPublicKey, Purpose, derive_address, derive_xprv};
 use crate::electrum::{ElectrumClient, Utxo, p2pkh_scripthash, p2sh_scripthash, p2wpkh_scripthash};
 use crate::network::NetworkParams;
 use crate::prevtx::{UNREADABLE, output_of, txid};
@@ -455,6 +455,9 @@ impl BitcoinChain {
     /// to avoid duplicate computation. The selected coins
     /// are checked against their previous transactions here:
     /// `sign_multi_source` takes them as checked.
+    ///
+    /// `known` is a finished scan of this account made this session, not a
+    /// cached one, if there is one: its walk is not repeated.
     pub fn build_tx_multi_source(
         &self,
         seed: &[u8; 64],
@@ -462,8 +465,61 @@ impl BitcoinChain {
         params: &SendParams,
         rbf: bool,
         gap_limit: u32,
+        known: Option<&WalletScan>,
     ) -> Result<Selection> {
-        self.build_tx_multi_source_inner(seed, account, params, rbf, gap_limit)
+        self.build_tx_multi_source_inner(seed, account, params, rbf, gap_limit, known)
+    }
+
+    /// The addresses a send draws its coins from. With no `known` scan, those of
+    /// the walk of the balance scan. With one, of its addresses those that held
+    /// something and the two hodl hands out itself (the first used one to
+    /// receive on, and the first of change), and then what the walk finds past
+    /// the last of each branch.
+    fn send_addresses(
+        &self,
+        seed: &[u8; 64],
+        account: u32,
+        gap_limit: u32,
+        known: Option<&WalletScan>,
+    ) -> Result<Vec<UsedAddress>> {
+        let key = AccountPublicKey::derive(seed, self.purpose, &self.params, account)?;
+        let mut used = Vec::new();
+        let mut from = [0u32; 2];
+        if let Some(known) = known {
+            let receiving = known.used.iter().filter(|u| u.change == 0);
+            let received_on = receiving.map(|u| u.index).min();
+            for address in &known.used {
+                let next = &mut from[usize::from(address.change != 0)];
+                *next = (*next).max(address.index.saturating_add(1));
+                let handed_out = match address.change {
+                    0 => Some(address.index) == received_on,
+                    _ => address.index == 0,
+                };
+                if handed_out || !address.balance.is_zero() {
+                    used.push(address.clone());
+                }
+            }
+        }
+        // Where hodl's own sends leave change, so that of a send made since the
+        // scan is found, whether the address had been used then or not.
+        if from[1] > 0 && !used.iter().any(|u| u.change == 1 && u.index == 0) {
+            used.push(UsedAddress {
+                account,
+                index: 0,
+                change: 1,
+                address: key.address(&self.params, 1, 0)?,
+                balance: BalanceSplit::default(),
+            });
+        }
+        let walked = self.walk(
+            &key,
+            from,
+            gap_limit,
+            &mut |_, _, _| {},
+            &mut |_, _, _, _| {},
+        )?;
+        used.extend(walked.used);
+        Ok(used)
     }
 
     /// Inner builder — separated so the public API stays clean.
@@ -474,6 +530,7 @@ impl BitcoinChain {
         params: &SendParams,
         _rbf: bool,
         gap_limit: u32,
+        known: Option<&WalletScan>,
     ) -> Result<Selection> {
         check_sendable(self.params.chain_id)?;
 
@@ -493,9 +550,9 @@ impl BitcoinChain {
             )));
         }
 
-        // The walk of the balance scan, so that what is shown can be spent:
-        // change comes back on the change branch.
-        let used = self.scan_used_addresses(seed, account, gap_limit)?.used;
+        // The addresses of the balance scan, so that what is shown can be
+        // spent: change comes back on the change branch.
+        let used = self.send_addresses(seed, account, gap_limit, known)?;
 
         // Fetch UTXOs for each used address and track which (change, index)
         // owns each UTXO.
@@ -823,27 +880,33 @@ impl BitcoinChain {
     #[allow(clippy::type_complexity)]
     pub fn scan_used_addresses_streaming(
         &self,
-        seed: &[u8; 64],
-        account: u32,
+        key: &AccountPublicKey,
+        gap_limit: u32,
+        on_discovered: &mut dyn FnMut(u32, u32, &str),
+        on_completed: &mut dyn FnMut(u32, u32, &str, Option<&UsedAddress>),
+    ) -> Result<WalletScan> {
+        self.walk(key, [0, 0], gap_limit, on_discovered, on_completed)
+    }
+
+    /// Walk each branch from its index in `from`, receive then change, until
+    /// `gap_limit` addresses in a row have no history.
+    #[allow(clippy::type_complexity)]
+    fn walk(
+        &self,
+        key: &AccountPublicKey,
+        from: [u32; 2],
         gap_limit: u32,
         on_discovered: &mut dyn FnMut(u32, u32, &str),
         on_completed: &mut dyn FnMut(u32, u32, &str, Option<&UsedAddress>),
     ) -> Result<WalletScan> {
         let mut scan = WalletScan::default();
 
-        for change in [0u32, 1u32] {
+        for (change, first) in [0u32, 1u32].into_iter().zip(from) {
             let mut consecutive_unused = 0u32;
-            let mut index = 0u32;
+            let mut index = first;
 
             loop {
-                let addr_str = crate::derive::derive_address(
-                    seed,
-                    self.purpose,
-                    &self.params,
-                    account,
-                    change,
-                    index,
-                )?;
+                let addr_str = key.address(&self.params, change, index)?;
                 let addr = hodl_core::Address::new(addr_str.clone(), self.params.chain_id);
                 let scripthash = self.scripthash_for(&addr)?;
 
@@ -895,7 +958,7 @@ impl BitcoinChain {
                     scan.total.pending = scan.total.pending.saturating_add(balance.pending);
 
                     let used = UsedAddress {
-                        account,
+                        account: key.account(),
                         index,
                         change,
                         address: addr_str.clone(),
@@ -930,13 +993,8 @@ impl BitcoinChain {
         account: u32,
         gap_limit: u32,
     ) -> Result<WalletScan> {
-        self.scan_used_addresses_streaming(
-            seed,
-            account,
-            gap_limit,
-            &mut |_, _, _| {},
-            &mut |_, _, _, _| {},
-        )
+        let key = AccountPublicKey::derive(seed, self.purpose, &self.params, account)?;
+        self.scan_used_addresses_streaming(&key, gap_limit, &mut |_, _, _| {}, &mut |_, _, _, _| {})
     }
 }
 
