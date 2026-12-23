@@ -143,6 +143,9 @@ and this project adheres to
 - The recovery words of a new wallet were copied each time the screen showing
   them was drawn, and no copy was wiped. Drawing that screen no longer copies
   them, and hodl's own copy is wiped when you leave it.
+- The key made from the vault password and the decrypted contents of the vault
+  are wiped however opening or writing it ends. A wrong password left the key in
+  memory, and the decrypted seed was never wiped.
 
 ## [0.8.0] - 2026-12-23
 

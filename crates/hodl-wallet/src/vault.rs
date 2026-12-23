@@ -22,7 +22,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use rand::Rng;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::{Result, WalletError};
 
@@ -117,13 +117,14 @@ impl VaultPlaintext {
         Self { seed }
     }
 
-    fn encode(&self) -> Result<Vec<u8>> {
+    fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
         if self.seed.len() > u8::MAX as usize {
             return Err(WalletError::Encrypt(
                 "seed too long for plaintext encoding".into(),
             ));
         }
-        let mut out = Vec::with_capacity(1 + self.seed.len());
+        // Sized at once: growing it would leave copies behind.
+        let mut out = Zeroizing::new(Vec::with_capacity(1 + self.seed.len()));
         out.push(self.seed.len() as u8);
         out.extend_from_slice(&self.seed);
         Ok(out)
@@ -146,7 +147,7 @@ impl VaultPlaintext {
 }
 
 /// Run Argon2id KDF with the supplied params, returning a 32-byte key.
-fn derive_key(password: &[u8], salt: &[u8], params: KdfParams) -> Result<[u8; KEY_LEN]> {
+fn derive_key(password: &[u8], salt: &[u8], params: KdfParams) -> Result<Zeroizing<[u8; KEY_LEN]>> {
     let p = Params::new(
         params.m_cost,
         params.t_cost,
@@ -155,9 +156,9 @@ fn derive_key(password: &[u8], salt: &[u8], params: KdfParams) -> Result<[u8; KE
     )
     .map_err(|e| WalletError::Kdf(e.to_string()))?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, p);
-    let mut out = [0u8; KEY_LEN];
+    let mut out = Zeroizing::new([0u8; KEY_LEN]);
     argon
-        .hash_password_into(password, salt, &mut out)
+        .hash_password_into(password, salt, &mut *out)
         .map_err(|e| WalletError::Kdf(e.to_string()))?;
     Ok(out)
 }
@@ -180,8 +181,8 @@ pub fn encrypt_with(
     salt: &[u8; SALT_LEN],
     nonce_bytes: &[u8; NONCE_LEN],
 ) -> Result<Vec<u8>> {
-    let mut key_bytes = derive_key(password, salt, params)?;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_bytes));
+    let key_bytes = derive_key(password, salt, params)?;
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&*key_bytes));
     let nonce = Nonce::from_slice(nonce_bytes);
     let pt = plaintext.encode()?;
 
@@ -197,7 +198,6 @@ pub fn encrypt_with(
             },
         )
         .map_err(|e| WalletError::Encrypt(e.to_string()))?;
-    key_bytes.zeroize();
 
     let mut out = Vec::with_capacity(HEADER_LEN + ct_and_tag.len());
     out.extend_from_slice(&aad);
@@ -228,8 +228,8 @@ pub fn decrypt(blob: &[u8], password: &[u8]) -> Result<VaultPlaintext> {
         .unwrap();
     let ct_and_tag = &blob[HEADER_LEN..];
 
-    let mut key_bytes = derive_key(password, &salt, params)?;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_bytes));
+    let key_bytes = derive_key(password, &salt, params)?;
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&*key_bytes));
     let nonce = Nonce::from_slice(&nonce_bytes);
     let aad = build_header(params, &salt, &nonce_bytes);
 
@@ -242,8 +242,7 @@ pub fn decrypt(blob: &[u8], password: &[u8]) -> Result<VaultPlaintext> {
             },
         )
         .map_err(|_| WalletError::Decrypt)?;
-    key_bytes.zeroize();
-    VaultPlaintext::decode(&pt)
+    VaultPlaintext::decode(&Zeroizing::new(pt))
 }
 
 fn build_header(
@@ -275,6 +274,13 @@ mod tests {
 
         let recovered = decrypt(&blob, b"hunter2").unwrap();
         assert_eq!(recovered.seed, vec![0x11; 64]);
+    }
+
+    #[test]
+    fn the_key_and_the_plaintext_are_wiped_on_drop() {
+        fn wipes<T: ZeroizeOnDrop>(_: &T) {}
+        wipes(&derive_key(b"pw", &[0; SALT_LEN], KdfParams::testing()).unwrap());
+        wipes(&VaultPlaintext::new(vec![1]).encode().unwrap());
     }
 
     #[test]
