@@ -1884,6 +1884,7 @@ dependencies = [
  "qrcode",
  "rand 0.10.5",
  "ratatui",
+ "rustls",
  "tempfile",
  "toml",
  "tracing",

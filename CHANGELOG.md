@@ -59,6 +59,10 @@ and this project adheres to
 - A `workflow_dispatch` run from a branch builds the release matrix and goes
   green without uploading anything. It used to fail at the upload step, which
   needs a tag; the upload steps now run only on a `v*` ref.
+- The certificate mismatch prompt now opens. A server showing another
+  certificate than the pinned one, a renewed one included, was reported as a
+  network error, and the way on was to edit `known_hosts.toml`. When no other
+  server of the chain connects, hodl now shows both fingerprints and asks.
 
 ### Security
 

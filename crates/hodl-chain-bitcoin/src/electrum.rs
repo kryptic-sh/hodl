@@ -9,6 +9,18 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+/// Why a handshake failed, and what to do where rustls' words do not say.
+fn handshake_failure(e: &std::io::Error) -> String {
+    match e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+        Some(rustls::Error::InvalidCertificate(rustls::CertificateError::BadSignature)) => format!(
+            "{e}: the server did not show that it holds the key of its certificate. Someone may \
+             be intercepting the connection, or that key is RSA below 2048 bits: if the server is \
+             yours, reissue its certificate with a larger key, or else use another server"
+        ),
+        _ => e.to_string(),
+    }
+}
+
 /// A type that supports both reading and writing.
 pub trait ReadWrite: std::io::Read + Write + Send {}
 impl<T: std::io::Read + Write + Send> ReadWrite for T {}
@@ -71,34 +83,10 @@ impl ElectrumClient {
         proxy_url: &str,
         pinned: Option<String>,
     ) -> Result<(Self, Option<String>)> {
-        use rustls::ClientConnection;
-        use rustls::pki_types::ServerName;
-
-        let host_port = format!("{host}:{port}");
         let (proxy_host, proxy_port) = parse_socks5_url(proxy_url)?;
         let stream = socks::Socks5Stream::connect((proxy_host.as_str(), proxy_port), (host, port))
             .map_err(|e| Error::Network(format!("SOCKS5 connect {host}:{port}: {e}")))?;
-        let tcp = stream.into_inner();
-
-        let newly_pinned: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let config = electrum_tls_config(host_port.clone(), pinned, Arc::clone(&newly_pinned))?;
-        let server_name = ServerName::try_from(host.to_owned())
-            .map_err(|e| Error::Network(format!("invalid TLS server name {host}: {e}")))?;
-        let conn =
-            ClientConnection::new(config, server_name).map_err(|e| map_tls_error(e, &host_port))?;
-        let mut tls = rustls::StreamOwned::new(conn, tcp);
-        // rustls is lazy: the handshake (and our verify_server_cert) only
-        // runs when there's actual I/O. Force it now so newly_pinned is
-        // populated before we return. flush on a fresh connection drives
-        // the handshake to completion without sending application data.
-        tls.flush().map_err(|e| {
-            map_tls_error(
-                rustls::Error::General(format!("TLS flush: {e}")),
-                &host_port,
-            )
-        })?;
-        let new_fp = newly_pinned.lock().unwrap().take();
-        Ok((Self::from_transport(Box::new(tls)), new_fp))
+        Self::handshake_tls(stream.into_inner(), host, port, pinned)
     }
 
     /// Open a TLS connection with TOFU cert pinning.
@@ -114,29 +102,49 @@ impl ElectrumClient {
         port: u16,
         pinned: Option<String>,
     ) -> Result<(Self, Option<String>)> {
+        let tcp = TcpStream::connect((host, port))
+            .map_err(|e| Error::Network(format!("TCP connect {host}:{port}: {e}")))?;
+        Self::handshake_tls(tcp, host, port, pinned)
+    }
+
+    /// The TLS half of both connects above.
+    fn handshake_tls(
+        tcp: TcpStream,
+        host: &str,
+        port: u16,
+        pinned: Option<String>,
+    ) -> Result<(Self, Option<String>)> {
         use rustls::ClientConnection;
         use rustls::pki_types::ServerName;
 
         let host_port = format!("{host}:{port}");
-        let newly_pinned: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let config = electrum_tls_config(host_port.clone(), pinned, Arc::clone(&newly_pinned))?;
+        let presented: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let config = electrum_tls_config(pinned.clone(), Arc::clone(&presented))?;
         let server_name = ServerName::try_from(host.to_owned())
             .map_err(|e| Error::Network(format!("invalid TLS server name {host}: {e}")))?;
-        let tcp = TcpStream::connect((host, port))
-            .map_err(|e| Error::Network(format!("TCP connect {host}:{port}: {e}")))?;
-        let conn =
-            ClientConnection::new(config, server_name).map_err(|e| map_tls_error(e, &host_port))?;
+        let conn = ClientConnection::new(config, server_name)
+            .map_err(|e| Error::Network(format!("TLS error for {host_port}: {e}")))?;
         let mut tls = rustls::StreamOwned::new(conn, tcp);
         // rustls is lazy: the handshake (and our verify_server_cert) only
-        // runs when there's actual I/O. Force it now so newly_pinned is
-        // populated before we return.
-        tls.flush().map_err(|e| {
-            map_tls_error(
-                rustls::Error::General(format!("TLS flush: {e}")),
-                &host_port,
-            )
-        })?;
-        let new_fp = newly_pinned.lock().unwrap().take();
+        // runs when there's actual I/O. Force it now so `presented` is
+        // populated before we return. flush on a fresh connection drives
+        // the handshake to completion without sending application data.
+        let shaken = tls.flush();
+        let presented = presented.lock().unwrap().take();
+        if let Err(e) = shaken {
+            return Err(match (pinned, presented) {
+                (Some(pinned), Some(presented)) if pinned != presented => Error::TofuMismatch {
+                    host: host_port,
+                    pinned,
+                    presented,
+                },
+                _ => Error::Network(format!(
+                    "TLS error for {host_port}: {}",
+                    handshake_failure(&e)
+                )),
+            });
+        }
+        let new_fp = presented.filter(|_| pinned.is_none());
         Ok((Self::from_transport(Box::new(tls)), new_fp))
     }
 
@@ -265,32 +273,6 @@ pub fn cert_fingerprint_sha256(cert_der: &[u8]) -> String {
     hex::encode(hash)
 }
 
-/// Convert a `rustls::Error` into a `hodl_core::Error`, detecting TOFU
-/// mismatch messages encoded by `TofuVerifier` via `rustls::Error::General`.
-fn map_tls_error(e: rustls::Error, host_port: &str) -> Error {
-    // TofuVerifier encodes mismatches as:
-    // "TOFU mismatch for <host:port>: pinned <fp>, server presented <fp2>"
-    // We parse this prefix to upgrade it to Error::TofuMismatch.
-    let msg = e.to_string();
-    if let Some(rest) = msg.strip_prefix("TOFU mismatch for ") {
-        // Format: "<host:port>: pinned <pinned>, server presented <presented>"
-        if let Some(colon_pos) = rest.find(": pinned ") {
-            let host = rest[..colon_pos].to_string();
-            let after_pinned = &rest[colon_pos + ": pinned ".len()..];
-            if let Some(sep_pos) = after_pinned.find(", server presented ") {
-                let pinned = after_pinned[..sep_pos].to_string();
-                let presented = after_pinned[sep_pos + ", server presented ".len()..].to_string();
-                return Error::TofuMismatch {
-                    host,
-                    pinned,
-                    presented,
-                };
-            }
-        }
-    }
-    Error::Network(format!("TLS error for {host_port}: {e}"))
-}
-
 /// Why a certificate that cannot be read is refused.
 fn unusable_certificate(e: rustls::Error) -> rustls::Error {
     // rustls hands on webpki's error for the version as an opaque one.
@@ -302,17 +284,16 @@ fn unusable_certificate(e: rustls::Error) -> rustls::Error {
     rustls::Error::General(format!("the server's certificate cannot be used: {why}"))
 }
 
-/// Build a `rustls::ClientConfig` with TOFU cert pinning for the given
-/// `host:port`.
+/// Build a `rustls::ClientConfig` with TOFU cert pinning.
 ///
 /// The verifier compares the server's leaf cert fingerprint against `pinned`:
 ///
-/// - `pinned == None` → first connect: write the fingerprint into `on_pinned`
-///   and accept.
+/// - `pinned == None` → first connect: accept.
 /// - `pinned == Some(fp)` and fingerprints match → accept.
-/// - `pinned == Some(fp)` and fingerprints differ → refuse with
-///   `rustls::Error::General` carrying the mismatch details so `map_tls_error`
-///   can upgrade it to `Error::TofuMismatch`.
+/// - `pinned == Some(fp)` and fingerprints differ → refuse.
+///
+/// The fingerprint the server presented is left in `presented`, from which the
+/// caller tells a mismatch from other failures and gets the pin to save.
 ///
 /// The cert chain, name and dates are NOT validated against any CA bundle —
 /// Electrum servers overwhelmingly use self-signed certs. TOFU pinning is the
@@ -323,9 +304,8 @@ fn unusable_certificate(e: rustls::Error) -> rustls::Error {
 /// shows the server is the one it was pinned for. A certificate whose key
 /// cannot be read for this, X.509 v1 among them, is refused.
 fn electrum_tls_config(
-    host_port: String,
     pinned: Option<String>,
-    on_pinned: Arc<Mutex<Option<String>>>,
+    presented: Arc<Mutex<Option<String>>>,
 ) -> Result<Arc<rustls::ClientConfig>> {
     use rustls::ClientConfig;
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -337,9 +317,8 @@ fn electrum_tls_config(
 
     #[derive(Debug)]
     struct TofuVerifier {
-        host_port: String,
         pinned: Option<String>,
-        on_pinned: Arc<Mutex<Option<String>>>,
+        presented: Arc<Mutex<Option<String>>>,
         algorithms: WebPkiSupportedAlgorithms,
     }
 
@@ -356,25 +335,14 @@ fn electrum_tls_config(
             // below could not read it either, and would not say why.
             ParsedCertificate::try_from(end_entity).map_err(unusable_certificate)?;
             let computed = cert_fingerprint_sha256(end_entity.as_ref());
-            match &self.pinned {
-                Some(saved) if saved == &computed => {
-                    // Pin matches — allow.
-                    Ok(ServerCertVerified::assertion())
-                }
-                Some(saved) => {
-                    // Mismatch — refuse with a structured message that
-                    // `map_tls_error` can parse into `Error::TofuMismatch`.
-                    Err(rustls::Error::General(format!(
-                        "TOFU mismatch for {}: pinned {}, server presented {}",
-                        self.host_port, saved, computed
-                    )))
-                }
-                None => {
-                    // First connect — pin and accept.
-                    *self.on_pinned.lock().unwrap() = Some(computed);
-                    Ok(ServerCertVerified::assertion())
-                }
+            let refused = self.pinned.as_ref().is_some_and(|saved| *saved != computed);
+            *self.presented.lock().unwrap() = Some(computed);
+            if refused {
+                return Err(rustls::Error::General(
+                    "the certificate is not the pinned one".into(),
+                ));
             }
+            Ok(ServerCertVerified::assertion())
         }
 
         fn verify_tls12_signature(
@@ -402,9 +370,8 @@ fn electrum_tls_config(
 
     let builder = ClientConfig::builder();
     let verifier = TofuVerifier {
-        host_port,
         pinned,
-        on_pinned,
+        presented,
         algorithms: builder.crypto_provider().signature_verification_algorithms,
     };
 
@@ -530,11 +497,32 @@ mod tests {
     }
 
     #[test]
+    fn a_certificate_other_than_the_pinned_one_is_a_mismatch() {
+        for version in VERSIONS {
+            let port = serve(CERT_V3, KEY_OF_CERT, version);
+            let connected = ElectrumClient::connect_tls("127.0.0.1", port, Some("aa".into()));
+            match connected.err().expect("refused") {
+                Error::TofuMismatch {
+                    host,
+                    pinned,
+                    presented,
+                } => {
+                    assert_eq!(host, format!("127.0.0.1:{port}"));
+                    assert_eq!(pinned, "aa");
+                    assert_eq!(presented, fingerprint(CERT_V3));
+                }
+                other => panic!("not a mismatch: {other}"),
+            }
+        }
+    }
+
+    #[test]
     fn a_server_without_the_key_of_its_certificate_is_refused() {
         for version in VERSIONS {
             for pinned in [None, Some(fingerprint(CERT_V3))] {
                 let why = refusal(CERT_V3, OTHER_KEY, version, pinned);
                 assert!(why.contains("BadSignature"), "{version:?}: {why}");
+                assert!(why.contains("RSA below 2048 bits"), "{why}");
             }
         }
     }

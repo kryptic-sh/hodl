@@ -299,6 +299,9 @@ fn eth_network_params(id: ChainId) -> EthNetworkParams {
 ///
 /// Random order distributes load across the curated server list and avoids
 /// thundering-herd against the first endpoint after a config reload.
+///
+/// A certificate mismatch is returned over any other error: it is the one the
+/// user is asked about.
 fn try_endpoints<T, F>(
     kind: &'static str,
     chain: ChainId,
@@ -328,7 +331,9 @@ where
             Err(e) => {
                 let host = url_host(endpoint_url(ep));
                 tracing::warn!("{kind} connect failed for {host}: {e}");
-                last_err = Some(e);
+                if !matches!(last_err, Some(Error::TofuMismatch { .. })) {
+                    last_err = Some(e);
+                }
             }
         }
     }
@@ -458,6 +463,11 @@ pub fn electrum_connect(
     Ok(client)
 }
 
+/// The TLS server the Bitcoin crate tests its pinning against.
+#[cfg(test)]
+#[path = "../../hodl-chain-bitcoin/src/electrum/test_server.rs"]
+mod tls_server;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,6 +554,38 @@ mod tests {
     }
 
     #[test]
+    fn a_later_network_error_does_not_replace_a_mismatch() {
+        let endpoint = Endpoint::Electrum {
+            url: "ssl://h:1".into(),
+            tls: true,
+        };
+        let mut tried = 0;
+        let failed: Result<()> = try_endpoints(
+            "Electrum",
+            ChainId::Bitcoin,
+            &[&endpoint, &endpoint],
+            &Cancel::default(),
+            |_| {
+                tried += 1;
+                Err(if tried == 1 {
+                    Error::TofuMismatch {
+                        host: "h:1".into(),
+                        pinned: "aa".into(),
+                        presented: "bb".into(),
+                    }
+                } else {
+                    Error::Network("down".into())
+                })
+            },
+        );
+        assert_eq!(tried, 2);
+        assert!(
+            matches!(failed, Err(Error::TofuMismatch { .. })),
+            "{failed:?}"
+        );
+    }
+
+    #[test]
     fn a_server_that_differs_from_the_pin_in_the_file_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let mut other = KnownHosts::default();
@@ -557,6 +599,50 @@ mod tests {
         );
         assert!(pin_first_use(&kh, tmp.path(), "h:1".into(), "aa".into()).is_ok());
         assert!(pin_first_use(&kh, tmp.path(), "i:1".into(), "bb".into()).is_ok());
+    }
+
+    /// What `electrum_connect` says of a server signing with `key`.
+    fn connect_to_test_server(
+        key: &[u8],
+        pinned: Option<&str>,
+        data_root: &Path,
+    ) -> (String, Arc<Mutex<KnownHosts>>, Error) {
+        let cert = include_bytes!("../../hodl-chain-bitcoin/testdata/test-only-a-v3.cert.pem");
+        let port = tls_server::serve(cert, key, &rustls::version::TLS13);
+        let host_port = format!("127.0.0.1:{port}");
+        let known_hosts = empty_known_hosts();
+        if let Some(pin) = pinned {
+            known_hosts.lock().unwrap().insert(host_port.as_str(), pin);
+        }
+        let endpoint = Endpoint::Electrum {
+            url: format!("ssl://{host_port}"),
+            tls: true,
+        };
+        let connected =
+            electrum_connect(&endpoint, None, &known_hosts, data_root, &Cancel::default());
+        (host_port, known_hosts, connected.err().expect("refused"))
+    }
+
+    #[test]
+    fn a_server_that_fails_the_handshake_is_not_pinned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other_key = include_bytes!("../../hodl-chain-bitcoin/testdata/test-only-b.key.pem");
+        let (host_port, known_hosts, refused) = connect_to_test_server(other_key, None, tmp.path());
+        assert!(refused.to_string().contains("BadSignature"), "{refused}");
+        assert_eq!(known_hosts.lock().unwrap().get(&host_port), None);
+        assert!(!KnownHosts::default_path(tmp.path()).exists());
+    }
+
+    #[test]
+    fn a_renewed_certificate_reaches_the_prompt_as_a_mismatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = include_bytes!("../../hodl-chain-bitcoin/testdata/test-only-a.key.pem");
+        let (_, _, refused) = connect_to_test_server(key, Some("aa"), tmp.path());
+        let classified = crate::retry::classify(ChainId::Bitcoin, "connect", refused);
+        assert!(matches!(
+            classified,
+            crate::retry::AttemptResult::TofuMismatch { .. }
+        ));
     }
 
     #[test]
