@@ -15,7 +15,7 @@ members = [
 default-members = ["apps/hodl"]
 
 [workspace.package]
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -66,14 +66,14 @@ bls12_381 = { version = "0.8", default-features = false, features = ["groups", "
 hmac = "0.13"
 base58-monero = "2"
 
-hodl-core = { path = "crates/hodl-core", version = "0.7" }
-hodl-tui = { path = "crates/hodl-tui", version = "0.7" }
-hodl-config = { path = "crates/hodl-config", version = "0.7" }
-hodl-wallet = { path = "crates/hodl-wallet", version = "0.7" }
-hodl-chain-bitcoin = { path = "crates/hodl-chain-bitcoin", version = "0.7" }
-hodl-chain-ethereum = { path = "crates/hodl-chain-ethereum", version = "0.7" }
-hodl-chain-monero = { path = "crates/hodl-chain-monero", version = "0.7" }
-hodl-chain-navio = { path = "crates/hodl-chain-navio", version = "0.7" }
+hodl-core = { path = "crates/hodl-core", version = "0.8" }
+hodl-tui = { path = "crates/hodl-tui", version = "0.8" }
+hodl-config = { path = "crates/hodl-config", version = "0.8" }
+hodl-wallet = { path = "crates/hodl-wallet", version = "0.8" }
+hodl-chain-bitcoin = { path = "crates/hodl-chain-bitcoin", version = "0.8" }
+hodl-chain-ethereum = { path = "crates/hodl-chain-ethereum", version = "0.8" }
+hodl-chain-monero = { path = "crates/hodl-chain-monero", version = "0.8" }
+hodl-chain-navio = { path = "crates/hodl-chain-navio", version = "0.8" }
 
 [profile.release]
 lto = "thin"

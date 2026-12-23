@@ -8,61 +8,119 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-23
+
 ### Added
 
-- Navio (NAV) support, replacing NavCoin. New `hodl-chain-navio` crate
-  implementing the BLSCT identity layer against nav-io/navio-core: EIP-2333
-  BLS12-381 key derivation, the Navio key tree
-  (`master → child(130) → transaction → view/spend`), stealth sub-address
-  derivation, and the modified-bech32 codec `nav1…` confidential addresses use.
-  Pinned by navio-core's own golden vectors — the ten mainnet addresses in
-  `blsct/wallet/keyman_tests.cpp` are reproduced byte for byte — plus the
-  published EIP-2333 test vectors.
+- Navio (NAV) support, in place of NavCoin: balance, history and receive on
+  Navio's transparent side (sending does not work yet: see Known limitations).
+  Wallets use BIP-84 native segwit (`m/84'/130'/0'`, `nv1…` addresses). The
+  default server is `electrum.nav.io:50002`. Confidential (BLSCT) addresses are
+  not supported yet: see Known limitations.
 - `hodl --completions <SHELL>` prints a completion script (bash, zsh, fish,
   powershell or elvish), `hodl --man` the man page, and `hodl --man-dir <DIR>`
-  writes `hodl.1` and a page for each subcommand (`hodl-init.1` and the rest)
-  into an existing directory. None of them touches the data directory.
+  writes `hodl.1` and a page for each subcommand into an existing directory.
+  None of them touches the data directory. The AUR, Alpine and Homebrew packages
+  install the man pages and the bash, zsh and fish completions.
+
+### Changed
+
+- **Breaking: NavCoin is replaced by Navio**, a different chain, and hodl no
+  longer shows or spends NavCoin. Your vault and other settings load as before,
+  and:
+  - A `[chains.nav-coin]` block in the config is ignored, with a warning in
+    `hodl.log`, and the next time you save Settings it is erased from the file.
+    To use your own Navio server, add it under `[chains.navio]`.
+  - NavCoin contacts in the address book are skipped, with a warning in
+    `hodl.log`, and are erased from the file the next time you edit the address
+    book. Copy them first if you want them.
+  - Do not reuse an old NavCoin address as a Navio recipient: `N…` addresses of
+    the two chains look alike, so it passes the address check.
+  - Navio has its own scan cache, `navio.cache`; an old `nav.cache` is ignored.
+  - For NavCoin, use another NavCoin wallet, or keep 0.7.1 **with its own copies
+    of your files**. Before you run 0.8.0, copy hodl's config and data
+    directories (by default `~/.config/hodl` and `~/.local/share/hodl`, on
+    Linux, macOS and Windows alike) to `config/hodl` and `data/hodl` in a new
+    folder, and run 0.7.1 with `XDG_CONFIG_HOME` and `XDG_DATA_HOME` set to the
+    absolute paths of that `config` and `data`. Do not let the two versions
+    share these files: after 0.8.0 saves Settings, 0.7.1 cannot read the config
+    and silently runs on defaults, with Tor off and your own servers ignored;
+    and once the address book holds a Navio contact, 0.7.1 opens it empty, and
+    its next edit deletes every contact.
+- The bundled root certificates that check Ethereum and Monero RPC servers no
+  longer include Atos TrustedRoot 2011, the Buypass Class 2 and 3 roots,
+  Certigna Root CA, DigiCert Trusted Root G4, the QuoVadis Root CA 1 G3 and 3
+  G3, SecureSign Root CA12, emSign Root CA - C1, or emSign ECC Root CA - C3 and
+  G3. A server whose certificate chains only to one of them no longer connects.
+  Electrum servers, which hodl pins on first use, are not affected.
+- Text fields in forms and pickers pick up the Vim-compatibility fixes of the
+  `hjkl` editor crates 0.46.
+- The AUR, Alpine and Homebrew packages describe hodl as "Light crypto wallet
+  for the terminal" (the AUR adds "(binary release)") and link to
+  <https://www.kryptic.sh/projects/hodl/> instead of `hodl.kryptic.sh`. The AUR
+  package's maintainer is now `mxaddict <mxaddict@kryptic.sh>`, and the
+  `LICENSE` in its AUR repository is 0BSD, covering the package sources only;
+  hodl itself stays MIT.
+- A prerelease tag (`v1.2.3-rc1`) publishes nothing to the AUR or Homebrew and
+  builds no Alpine `.apk`.
+- GitHub release notes are this changelog's section for the version.
+
+### Removed
+
+- **Breaking: the OS keyring option.** `hodl init --keyring`,
+  `hodl restore --keyring`, `hodl keyring remove` and the onboarding checkbox
+  "store password in OS keyring" never stored anything: released builds left the
+  feature out and reported success. There is nothing to delete from your
+  keyring, and a wallet set up this way opens with its password as before.
+  Remove the flags and the subcommand from scripts; they are now rejected. A
+  build with `--features keyring` still has the option, untested on every OS.
+- **Breaking: Intel macOS (`x86_64-apple-darwin`) builds.** From this release
+  there is no `hodl-<tag>-x86_64-apple-darwin.tar.gz`, and the Homebrew formula
+  installs on Apple Silicon only. Intel Mac users can keep using the archive on
+  the [0.7.1 release](https://github.com/kryptic-sh/hodl/releases/tag/v0.7.1);
+  building later versions from source on Intel is not tested.
 
 ### Fixed
 
-- **The Homebrew formula loads on Homebrew 7.** Homebrew now loads every formula
-  in a tap for each OS and architecture when it taps it, and this one only had
-  its URLs under `on_macos`, so `brew tap kryptic-sh/tap` failed with "invalid
-  syntax in tap" and no kryptic-sh tool could be installed. The URLs moved out
-  of `on_macos` and `depends_on :macos` keeps the formula macOS-only.
-- Recipient addresses are now checked for chain identity on every path.
-  `decode_p2wpkh_address` discarded the bech32 HRP, so a `bc1q…` pasted into the
-  Navio send form (or an `nv1q…` into Bitcoin's) encoded a valid scriptPubKey
-  and the send went out on the wrong chain. The send screen only checked the
-  base58 shape, never the version byte, so a `1…` or `D…` passed there too. Both
-  are now checked at the front door and again at signing time. This also closes
-  the same holes between BTC, LTC and DOGE.
-- A segwit wallet can pay a legacy recipient again. `decode_address_to_script`
-  keyed the recipient's script type off the _wallet's_ purpose, so a BIP-84
-  wallet — which is now Navio's default, and already was Bitcoin's and
-  Litecoin's — rejected every base58 address with a bech32 parse error after the
-  user had entered an amount, even though the send form accepted it. The
-  recipient's script type has nothing to do with the sender's keys.
-- An address book containing a contact on a retired chain no longer loads as
-  empty. `AddressBook::load` is consumed with `unwrap_or_default()` and the
-  address-book screen writes the whole struct back, so one `chain = "nav-coin"`
-  entry would have blanked the book on open and destroyed every other contact on
-  the next edit. The stale entry is dropped, the rest kept, and a book that
-  genuinely fails to parse no longer opens at all — it can't be overwritten by
-  an edit.
-- The Alpine `.apk` release package is built by the shared `alpine-apk` action
-  in a pinned Alpine image instead of an unpinned `alpine:latest`, whose abuild
-  3.18 moved its signing keys and would have failed the next `.apk`. Beside
-  `/usr/bin/hodl`, the licence and the README, it now installs the man pages and
-  completions listed under Changed. A prerelease tag (`v1.2.3-rc1`) does not
-  build an `.apk`, as an Alpine package version cannot hold a hyphen.
-- A `workflow_dispatch` run from a branch builds the release matrix and goes
-  green without uploading anything. It used to fail at the upload step, which
-  needs a tag; the upload steps now run only on a `v*` ref.
+- **A segwit address of another chain is no longer accepted as a recipient.**
+  Bitcoin and Litecoin ignored the bech32 prefix, so sending BTC to an `ltc1q…`
+  address was signed and paid the same key hash on Bitcoin. A base58 address of
+  another chain passed the send form and failed only at signing. Both are now
+  rejected in the form and checked again at signing.
+- Bitcoin and Litecoin segwit wallets can pay legacy and P2SH recipients. The
+  send form accepted them, then signing failed with a bech32 parse error.
+- An address book that fails to parse is no longer opened as an empty one, which
+  the next edit would have saved over it, and the send screen says why it has no
+  contacts. A mistyped table or key in it is an error too.
+- `[tor]` with only `enabled = true` is accepted, with the proxy at
+  `socks5://127.0.0.1:9050`.
+- `[chains.bitcoin-sv]` and `[chains.e-cash]` blocks, and contacts on those
+  chains, are skipped with a warning in `hodl.log`, as NavCoin ones are.
+- A wallet list that cannot be read is reported on the lock screen, not shown as
+  empty.
+- Leaving the Send screen with Ctrl+C or Ctrl+D during a broadcast no longer
+  drops its outcome: the accounts screen shows it, and quitting hodl before it
+  ends says so.
+- A broadcast that fails says that the transaction may have been sent: a server
+  can accept it and lose its reply, and the next one then refuses it. Check
+  before sending again.
+- The accounts screen shows its messages, such as why the address book did not
+  open. Until now they were never drawn.
+- New settings, address book and pinned-certificate files can be read by you
+  only (Linux and macOS).
+- The address book is not saved over an edit made to its file while it was open.
 - The certificate mismatch prompt now opens. A server showing another
   certificate than the pinned one, a renewed one included, was reported as a
   network error, and the way on was to edit `known_hosts.toml`. When no other
   server of the chain connects, hodl now shows both fingerprints and asks.
+- Saving the address book, settings or pinned certificates can no longer leave a
+  half-written file, and keeps a symlink a symlink and an existing file's
+  permissions.
+- Pinning a certificate reads `known_hosts.toml` again first, so pins added or
+  removed since hodl started are not written over.
+- The Homebrew formula loads on Homebrew 7. `brew tap kryptic-sh/tap` failed
+  with "invalid syntax in tap", so no kryptic-sh tool could be installed; the
+  0.7.1 formula in the tap has already been patched the same way.
 
 ### Security
 
@@ -116,125 +174,46 @@ and this project adheres to
   `SSL://` and typos included, connected in plain text, and `tls` was never
   read, so your addresses and transactions could cross the network unencrypted.
   Write `ssl://` or `tls://` with `tls = true`, or `tcp://` with `tls = false`.
-- Dependencies updated to clear the advisories that turned `cargo-deny` red:
-  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 in `serde_json`
-  (1.0.154 → 1.0.157), and the yanked `serde`, `serde_core` and `serde_derive`
-  (1.0.229 → 1.0.230), `ecdsa` (0.17.0 → 0.17.1) and `pin-project-lite` (0.2.17
-  → 0.2.19). `curve25519-dalek` 4.1.3 → 5.1.0 (with `fiat-crypto` 0.2.9 →
-  0.3.0), which clears RUSTSEC-2026-0620, an AVX-512 scalar multiplication bug.
-  hodl's default build was never exposed: 4.1.3 only built the AVX-512 backend
-  on a nightly rustc, and 5.x builds it on stable only with AVX-512 target
-  features. The workspace now enables `precomputed-tables`, without which 5.1
-  fails to compile for such targets (`-C target-cpu=native` on an AVX-512 IFMA
-  CPU). Monero key derivation is pinned by a regression test recorded on 4.1.3.
-
-### Changed
-
-- The AUR, Alpine and Homebrew packages install the man pages and the bash, zsh
-  and fish completions.
-- The AUR (`hodl-bin`) and Homebrew publishes run on the shared `aur-bin` and
-  `brew-tap` actions of `kryptic-sh/actions` (`v0.9.0`), which generate the
-  PKGBUILD, `.SRCINFO` and formula from the release's `.sha256` assets and check
-  them (the AUR in an Arch container, the formula with `brew style`) before the
-  push. `pkg/aur/PKGBUILD-bin.in` and `pkg/homebrew/hodl.rb.in` are gone. A
-  prerelease tag no longer publishes to either channel.
-- The AUR, Homebrew and Alpine packages take their metadata from the `hodl`
-  crate's `Cargo.toml`, which now has a description. All three describe hodl as
-  "Light crypto wallet for the terminal" (the AUR adds "(binary release)"),
-  replacing "Light crypto wallet for the terminal — multi-chain TUI built on
-  ratatui", and link to `https://www.kryptic.sh/projects/hodl/`, replacing
-  `https://hodl.kryptic.sh/`. The AUR package's maintainer is now
-  `mxaddict <mxaddict@kryptic.sh>`, replacing
-  `kryptic.sh <hello at kryptic dot sh>`, and the `LICENSE` in the AUR
-  repository is the 0BSD license that covers the package sources (the PKGBUILD)
-  under Arch's RFC 40, replacing a copy of hodl's MIT license; hodl itself stays
-  MIT. `hodl --help` gives the same description.
-- Updated the `hjkl-*` crates to 0.46.0 together (`hjkl-config` and
-  `hjkl-splash` from 0.27, `hjkl-form` and `hjkl-picker` from 0.3,
-  `hjkl-clipboard` from 0.4), which brings hjkl's vim-compatibility fixes to
-  every form field. `hjkl-ratatui` is replaced by `hjkl-editor-tui`, its
-  successor. hjkl's `-tui` crates now take ttyr's key events, so hodl, which
-  still reads the terminal through crossterm, converts its keys for forms and
-  pickers itself and no longer depends on `hjkl-engine-tui` or
-  `hjkl-picker-tui`. Form fields keep hjkl's old `formatoptions` of `ro`: hjkl
-  0.45's new default wraps typed text at `textwidth`, which would have cut a
-  single-line field such as a password at column 79 once it held a space.
-  `hjkl-engine` now pulls in `hjkl-bonsai` and tree-sitter (through
-  `hjkl-lang`).
-- Bumped `rand` 0.8 → 0.10. Mnemonic entropy, the vault's salt and nonce and the
-  cache's nonce still come from the thread-local generator (`rand::rng()`,
-  formerly `thread_rng()`), which is still ChaCha12 seeded from the operating
-  system. `bip39` no longer enables its `rand` feature, which hodl never called
-  and which kept `rand` 0.8 in the build.
-- Bumped `ureq` 2 → 3 for the Ethereum and Monero RPC clients. The clients share
-  one agent setup in `hodl_core::http`, which keeps ureq 2's behaviour: no proxy
-  from the environment, a 30-second connect timeout, at most five redirects, and
-  a 10 MiB cap on a response body. A `socks5://` proxy still resolves host names
-  on the proxy, so Tor users leak no DNS lookups: ureq 3 resolves them locally
-  unless the URL says `socks5h://`, and hodl now asks for that itself.
-- Bumped `k256` 0.13 → 0.14 and `bip32` 0.5 → 0.6 (with `sha2` 0.11, `ripemd`
-  0.2 and `hmac` 0.13), which moves `crypto-bigint` 0.5.5 → 0.7.10 for
-  RUSTSEC-2026-0387: subtraction, division and Montgomery multiplication meant
-  to be constant-time could branch on secret values. `crypto-bigint` sits under
-  `k256` (through `elliptic-curve`), which derives the BIP-32 keys and signs
-  Bitcoin-family and Ethereum transactions.
-- Bumped `rustls-webpki` 0.103.15 → 0.103.16 for RUSTSEC-2026-0382 and
-  `webpki-roots` 1.0.7 → 1.0.11 for RUSTSEC-2026-0381, which stop trusting
-  certificate paths through distrusted emSign intermediates and drop the emSign
-  ECC Root CA - G3. `webpki-roots` is the root store `ureq` uses for the
-  Ethereum and Monero RPC clients.
-- Bumped `rustls` 0.23.40 → 0.23.46 (with `rustls-webpki` 0.103.15) for
-  RUSTSEC-2026-0285, RUSTSEC-2026-0346, RUSTSEC-2026-0348 and RUSTSEC-2026-0349:
-  TLS 1.3 handshake messages accepted across encryption levels, `Debug` output
-  exposing TLS secrets, 1 GiB Brotli certificate decompression before
-  authentication, and a ServerHello downgrade to classical key exchange. It
-  carries the Bitcoin Electrum connection and the Ethereum and Monero RPC calls.
-- **Breaking:** `ChainId::NavCoin` is now `ChainId::Navio`. The config key
-  changes from `[chains.nav-coin]` to `[chains.navio]`. A config carrying the
-  old key now loads with that one block dropped and a warning, instead of
-  failing to parse — which, since `hodl` loads its config with
-  `unwrap_or_default()`, would have silently discarded every other setting in
-  the file. Navio then picks up its curated default. A chain key that is neither
-  current nor a known legacy name is still a hard error.
-- Navio transparent addresses use verbytes `0x35` / `0x55` and the `nv` segwit
-  HRP, following nav-io/electrumx and nav-io/navio-electrum. navio-core's
-  `chainparams.cpp` still carries Bitcoin's inherited `0` / `5` / `"bc"`, which
-  would make Navio addresses indistinguishable from Bitcoin's.
-- Navio derives BIP-44/49/84/86, defaulting to BIP-84 native segwit. Segwit is
-  active from height 0 and taproot is `ALWAYS_ACTIVE` on Navio, so the BIP-44
-  restriction NavCoin needed no longer applies.
-- Navio's `estimatefee` fallback is 1 sat/vByte, navio-core's minimum relay fee,
-  replacing NavCoin's 100 sat/vByte navcoin-js default.
-- Default Navio endpoint is `electrum.nav.io:50002` — the single mainnet server
-  nav-io/navio-electrum ships — replacing the `*.nav.community` list.
-- Pinned `mlugg/setup-zig` to zig 0.15.1 to skip `build.zig.zon` lookup and fix
-  post-step CI noise.
-- Bumped `crossbeam-epoch` 0.9.18 → 0.9.20 for RUSTSEC-2026-0204.
-- Navio's scan cache moved to its own `navio.cache` filename. A `nav.cache`
-  written by an older NavCoin install holds a different chain's addresses and
-  balances, so it is now ignored rather than hydrated as Navio.
-- The GitHub release notes are the changelog's section for the tag, replacing
-  GitHub's generated notes. The release jobs now wait for every check job (one
-  each for Linux, Windows and macOS), and a `preflight` job checks the tag
-  against the workspace version and the changelog's section before the build
-  makes anything public. The AUR, Homebrew and Alpine jobs run only after the
-  release notes succeed, and the AUR and Homebrew jobs run in the `release`
-  environment.
-
-### Removed
-
-- **The OS keyring option.** `hodl init --keyring`, `hodl restore --keyring`,
-  the onboarding checkbox "store password in OS keyring" and
-  `hodl keyring remove` never stored, read or deleted anything in the OS
-  keyring: no build turned the `keyring` feature on, and the stand-ins used
-  without it reported success. The flags and the subcommand are now rejected as
-  unknown. A wallet whose meta file says `keyring = true` opens with the
-  password prompt, as it already did. A build with `--features keyring` still
-  has the option, untested on every OS.
-- Intel macOS (`x86_64-apple-darwin`) release archives and Homebrew support.
-  From the next release hodl ships macOS builds for Apple Silicon only: the
-  release has no `hodl-<tag>-x86_64-apple-darwin.tar.gz` and the Homebrew
-  formula installs on Apple Silicon only (`depends_on arch: :arm64`).
+- **Breaking: a settings file that does not load stops hodl at start.** Until
+  now one mistake in `config.toml` silently put every setting back to its
+  default: Tor off, the public servers in place of yours, and the next Save in
+  Settings overwrote your file. A `known_hosts.toml` that did not load silently
+  forgot every pinned certificate. hodl now names the file, line, column and
+  reason, contacts no server and leaves the file as it is. Unknown keys and
+  tables are errors too, so a mistyped `[torr]` no longer leaves Tor off. That
+  includes `tls` on a `json-rpc` or `lws` endpoint, which 0.7.1 ignored: remove
+  it, and give the scheme in the URL. The documentation from 0.5.0 to 0.7.1 told
+  users to write `bsc_mainnet`: write `bsc-mainnet`. If hodl stops, fix the line
+  it names. Settings also refuses to save over a `config.toml` that no longer
+  loads or was changed since hodl read it: restart hodl.
+- **A scan, or a send not yet broadcasting, now stops when you leave its screen,
+  open Settings or lock.** Until now it went on with the settings it had started
+  with, so a scan begun with Tor off kept connecting directly after you switched
+  Tor on. A request already on its way still completes. A broadcast goes on when
+  you leave the Send screen or lock; saving a changed Tor setting stops it, and
+  quitting hodl ends it: it may have been sent, so check before you send again.
+- **`[tor] socks5` takes `socks5://host:port` or `socks5h://host:port` only**,
+  and anything else now stops hodl at start; an empty value is accepted while
+  Tor is off. With `socks4://` and some other forms, Ethereum server names were
+  looked up outside the proxy. `socks5h://` now also works for Electrum servers.
+- `hodl.log` and error messages name a server by its host only. Until now a
+  failed connection logged the whole URL, API key included: if you have shared a
+  log, change the keys in it. The log also no longer records your Ethereum, BNB
+  Smart Chain and Monero addresses or the labels of skipped contacts, and a long
+  server error is cut, so that a transaction a server echoes back stays out. An
+  Electrum URL with a user name or password is refused.
+- A server whose certificate differs from one pinned by another running hodl is
+  no longer used.
+- BIP-32 key derivation and Bitcoin-family and Ethereum signing move to `k256`
+  0.14 with `crypto-bigint` 0.7.12, fixing RUSTSEC-2026-0387: arithmetic meant
+  to run in constant time could branch on secret values.
+- Ethereum and Monero RPC connections no longer trust certificate paths through
+  the distrusted emSign intermediates (`rustls-webpki` 0.103.17 for
+  RUSTSEC-2026-0382, `webpki-roots` 1.0.12 for RUSTSEC-2026-0381).
+- `rustls` 0.23.47 fixes RUSTSEC-2026-0285, under which a server could send TLS
+  1.3 handshake messages unencrypted and not be rejected. It affects Electrum
+  and RPC connections. RPC handshakes stayed authenticated; Electrum ones did
+  not check the server's key at all, as the first entry of this section says.
 
 ### Known limitations
 
@@ -242,33 +221,55 @@ and this project adheres to
   of its output, where hodl writes a transaction id and an index, as Bitcoin
   does. hodl refuses a NAV send before asking the server for anything. What you
   receive at a hodl address shows in the balance and cannot be spent from hodl.
-- Navio support covers the **transparent** side only: balance, history and
-  receive operate on Navio's script outputs (sending does not work: see above).
-  Sending to a BLSCT (`nav1…`) recipient is rejected with an explanatory error;
-  building a confidential transaction needs Bulletproofs+ range proving,
-  set-membership proofs and BLS aggregate signing, none of which are
-  implemented.
-- **hodl does not yet display a BLSCT receive address.** The derivation is
-  implemented and verified, but hodl can neither scan nor spend BLSCT outputs,
-  and its vault stores only the stretched 64-byte BIP-39 seed — so it derives
-  via navio-core's mnemonic-_with_-passphrase path, while navio-core and
-  navio-electrum use the raw 32-byte entropy when the passphrase is empty (the
-  default). Funds sent to an address hodl derived that way would be recoverable
-  by no shipping wallet, so the address is not surfaced. Lighting it up needs
-  either the vault to carry BIP-39 entropy (`BlsctKeys::from_bip39_entropy` is
-  ready for it) or BLSCT scanning to land.
+- Navio support covers the **transparent** side only. Sending to a confidential
+  (BLSCT, `nav1…`) recipient is rejected with an explanation.
+- **hodl does not show a BLSCT receive address yet.** It cannot scan or spend
+  BLSCT outputs, and its vault keeps only the BIP-39 seed, from which it would
+  derive a different address than navio-core and navio-electrum do for a
+  mnemonic without a passphrase. Funds sent there would be recoverable by no
+  shipping wallet.
 - Navio's transparent addresses derive at `m/84'/130'/0'`. navio-electrum uses
   coin type 0, so recovering hodl-derived NAV there needs a custom derivation
-  path added. See `crates/hodl-chain-navio/README.md`.
-- **Monero shows a receive address only.** hodl reads no Monero balance or
-  history and sends none, and the accounts screen shows an error for the chain.
-  The address is on the Receive screen (`r`), and only with an `lws` endpoint
-  listed under `[chains.monero]`, though hodl asks it nothing for the address.
+  path. See `crates/hodl-chain-navio/README.md`.
+- **Some P2SH recipients are refused.** A Dogecoin P2SH address (`9…` or `A…`)
+  and a Bitcoin Cash one (`bitcoincash:p…`) pass the send form and are refused
+  at signing; no funds move. Ask the recipient for a `D…` or `bitcoincash:q…`
+  address.
+- **Dogecoin and Bitcoin Cash fees come out too low.** hodl sizes these
+  transactions as segwit ones, so a send with change pays about 76% of the
+  estimated rate when it spends one coin and 50% when it spends ten. A Dogecoin
+  transaction can stay unconfirmed until it expires. Bitcoin Cash nodes can
+  refuse one that pays under 1 sat/byte, which at an estimate of 2 sat/vB
+  happens from about 11 coins. The Custom fee tier does not help: the form
+  offers it, but only Bitcoin and Bitcoin testnet use the typed rate; on other
+  chains it is silently ignored and the send pays the Normal estimate. To set
+  the fee yourself, send from another wallet restored from the same mnemonic, as
+  the next entry describes.
+- **hodl cannot spend its own change** on Bitcoin, Litecoin, Dogecoin and
+  Bitcoin Cash. A send returns change to the change branch (`…/1/0`), and hodl
+  spends only from receive addresses; the change still counts in the balance. To
+  spend it, restore the mnemonic in another wallet, with its BIP-39 passphrase
+  if one was set, on hodl's path, or that wallet looks empty: `m/84'/0'/0'` for
+  Bitcoin, `m/84'/2'/0'` Litecoin, `m/44'/3'/0'` Dogecoin and `m/44'/145'/0'`
+  Bitcoin Cash.
 - **The idle lock works only on the Accounts screen.** On the Addresses,
   Receive, Send and Settings screens an unlocked wallet stays unlocked, and on
   the Accounts screen it does not lock while a scan runs, so a scan stuck
   connecting to a server keeps it open. Lock or quit before you leave hodl
   unattended.
+- **Sending on Ethereum and BNB Smart Chain does not work.** hodl asks the
+  server about an empty sender address, which it refuses, so a send fails before
+  anything is signed and no funds move. To send, restore the mnemonic in another
+  wallet, with its BIP-39 passphrase if one was set; hodl's account `N` is at
+  `m/44'/60'/N'/0/0`.
+- **Ethereum and BSC balances are capped at about 18.4 coins.** hodl holds them
+  as a 64-bit count of wei. A larger account, or a larger total over accounts,
+  shows as about 18.4, and the send form refuses a larger amount. The funds are
+  unaffected; use another wallet to see or send more.
+- **Monero shows a receive address only.** hodl reads no Monero balance or
+  history and sends none, and the accounts screen shows an error for the chain.
+  The address is on the Receive screen (`r`), and only with an `lws` endpoint
+  listed under `[chains.monero]`, though hodl asks it nothing for the address.
 
 ## [0.7.1] - 2026-05-06
 
@@ -378,7 +379,7 @@ and this project adheres to
   under each non-empty account. Closes #7.
 
 - ERC-20 token balance reads on Ethereum + BSC summary cards. Configure via
-  `[chains.ethereum.tokens]` (or `[chains.bsc_mainnet.tokens]`) in
+  `[[chains.ethereum.tokens]]` (or `[[chains.bsc-mainnet.tokens]]`) in
   `~/.config/hodl/config.toml`:
 
       [[chains.ethereum.tokens]]
@@ -1041,7 +1042,8 @@ across every backend.
 
 - Workspace scaffold (M0): crates, CI lint/build/test on Linux.
 
-[Unreleased]: https://github.com/kryptic-sh/hodl/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hodl/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/kryptic-sh/hodl/releases/tag/v0.8.0
 [0.7.1]: https://github.com/kryptic-sh/hodl/releases/tag/v0.7.1
 [0.7.0]: https://github.com/kryptic-sh/hodl/releases/tag/v0.7.0
 [0.6.0]: https://github.com/kryptic-sh/hodl/releases/tag/v0.6.0
