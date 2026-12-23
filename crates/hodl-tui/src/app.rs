@@ -83,7 +83,7 @@ pub struct App {
     /// Encrypted, per-wallet on-disk cache of `WalletScan` per chain.
     /// `Some` only while a wallet is unlocked — the cache key is derived
     /// from the unlocked seed so re-locking drops both the in-memory
-    /// hashmap and the key (zeroized via `ScanCache::Drop`).
+    /// hashmap and the key, which is wiped as it goes.
     scan_cache: Option<ScanCache>,
     /// Broadcasts that outlived their Send screen. Locking keeps them.
     broadcasts: LeftBroadcasts,
@@ -1023,7 +1023,7 @@ impl App {
         // roundtrip.
         if let Some(wallet) = &self.wallet {
             let key = unlocked.cache_key();
-            self.scan_cache = Some(ScanCache::open(&self.data_root, &wallet.name, key));
+            self.scan_cache = Some(ScanCache::open(&self.data_root, &wallet.name, &key));
         }
         let parked = self.parked.take().filter(|(of, _)| *of == unlocked.name);
         self.unlocked = Some(unlocked);
@@ -1120,9 +1120,8 @@ impl App {
         let wallet = self.unlocked.as_ref().map(|u| u.name.clone());
         // Dropped where it is, which wipes the seed there.
         self.unlocked = None;
-        // Drop the per-wallet cache. `ScanCache::Drop` zeroizes the
-        // cache key — the on-disk blobs remain (they re-decrypt on
-        // the next unlock).
+        // Drop the per-wallet cache, its key wiped with it. The on-disk
+        // blobs remain (they re-decrypt on the next unlock).
         self.scan_cache = None;
         // A scan has public data alone, so it goes on past the lock.
         let screen = std::mem::replace(&mut self.screen, Screen::Lock);

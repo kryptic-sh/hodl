@@ -29,9 +29,9 @@ use std::sync::Arc;
 use hodl_chain_bitcoin::WalletScan;
 use hodl_core::ChainId;
 use hodl_wallet::cache as wallet_cache;
-use hodl_wallet::private;
+use hodl_wallet::{boxed_secret, private};
 use tracing::{debug, warn};
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 /// Errors surfaced from cache I/O. The TUI logs and continues — a cache
 /// miss is never fatal.
@@ -64,7 +64,8 @@ impl From<std::io::Error> for CacheError {
 pub struct ScanCache {
     mem: HashMap<ChainId, Arc<WalletScan>>,
     dir: PathBuf,
-    key: [u8; wallet_cache::KEY_LEN],
+    /// Wiped on drop, and boxed so that moving the cache leaves no copy.
+    key: Box<Zeroizing<[u8; wallet_cache::KEY_LEN]>>,
 }
 
 impl ScanCache {
@@ -77,13 +78,13 @@ impl ScanCache {
     pub fn open(
         data_root: &Path,
         wallet_name: &str,
-        cache_key: [u8; wallet_cache::KEY_LEN],
+        cache_key: &[u8; wallet_cache::KEY_LEN],
     ) -> Self {
         let dir = data_root.join("cache").join(wallet_name);
         let mut me = Self {
             mem: HashMap::new(),
             dir,
-            key: cache_key,
+            key: boxed_secret(cache_key),
         };
         me.hydrate_from_disk();
         me
@@ -176,13 +177,6 @@ impl ScanCache {
     }
 }
 
-impl Drop for ScanCache {
-    fn drop(&mut self) {
-        self.key.zeroize();
-        self.mem.clear();
-    }
-}
-
 /// Filename stem for a chain's cache file.
 ///
 /// Normally the lowercased ticker. Navio is the exception: it shares NAV with
@@ -257,14 +251,14 @@ mod tests {
         let key = [9u8; 32];
 
         {
-            let mut c = ScanCache::open(tmp.path(), "default", key);
+            let mut c = ScanCache::open(tmp.path(), "default", &key);
             assert!(c.get(ChainId::Bitcoin).is_none());
             c.put(ChainId::Bitcoin, sample_scan());
             assert!(c.get(ChainId::Bitcoin).is_some());
         }
 
         // Re-open: should hydrate from disk.
-        let c2 = ScanCache::open(tmp.path(), "default", key);
+        let c2 = ScanCache::open(tmp.path(), "default", &key);
         let got = c2.get(ChainId::Bitcoin).expect("hydrated");
         assert_eq!(got.total.confirmed, 12_345);
         assert_eq!(got.used.len(), 1);
@@ -276,7 +270,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = TempDir::new().unwrap();
-        let mut c = ScanCache::open(tmp.path(), "w", [3u8; 32]);
+        let mut c = ScanCache::open(tmp.path(), "w", &[3u8; 32]);
         c.put(ChainId::Bitcoin, sample_scan());
 
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -294,13 +288,13 @@ mod tests {
 
         // Write a cache file under Navio's *ticker*, the name NavCoin used.
         {
-            let mut c = ScanCache::open(tmp.path(), "default", key);
+            let mut c = ScanCache::open(tmp.path(), "default", &key);
             c.put(ChainId::Navio, sample_scan());
         }
         let dir = tmp.path().join("cache").join("default");
         std::fs::rename(dir.join("navio.cache"), dir.join("nav.cache")).unwrap();
 
-        let c2 = ScanCache::open(tmp.path(), "default", key);
+        let c2 = ScanCache::open(tmp.path(), "default", &key);
         assert!(
             c2.get(ChainId::Navio).is_none(),
             "a legacy nav.cache must be ignored, not read as Navio"
@@ -333,25 +327,35 @@ mod tests {
     fn wrong_key_skips_silently() {
         let tmp = TempDir::new().unwrap();
         {
-            let mut c = ScanCache::open(tmp.path(), "w", [1u8; 32]);
+            let mut c = ScanCache::open(tmp.path(), "w", &[1u8; 32]);
             c.put(ChainId::Bitcoin, sample_scan());
         }
         // Open with a different key; corrupted blob should be ignored.
-        let c2 = ScanCache::open(tmp.path(), "w", [2u8; 32]);
+        let c2 = ScanCache::open(tmp.path(), "w", &[2u8; 32]);
         assert!(c2.get(ChainId::Bitcoin).is_none());
+    }
+
+    #[test]
+    fn a_moved_cache_leaves_no_copy_of_its_key() {
+        let tmp = TempDir::new().unwrap();
+        let cache = ScanCache::open(tmp.path(), "w", &[3; 32]);
+        let at = cache.key.as_ptr();
+        let moved = Box::new(cache);
+        assert_eq!(moved.key.as_ptr(), at);
+        assert_eq!(moved.key.as_slice(), [3; 32]);
     }
 
     #[test]
     fn clear_memory_drops_in_mem_only() {
         let tmp = TempDir::new().unwrap();
         let key = [3u8; 32];
-        let mut c = ScanCache::open(tmp.path(), "w", key);
+        let mut c = ScanCache::open(tmp.path(), "w", &key);
         c.put(ChainId::Bitcoin, sample_scan());
         assert!(c.get(ChainId::Bitcoin).is_some());
         c.clear_memory();
         assert!(c.get(ChainId::Bitcoin).is_none());
         // Disk still intact: re-open re-hydrates.
-        let c2 = ScanCache::open(tmp.path(), "w", key);
+        let c2 = ScanCache::open(tmp.path(), "w", &key);
         assert!(c2.get(ChainId::Bitcoin).is_some());
     }
 }

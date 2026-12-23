@@ -9,10 +9,6 @@ deletes its file and its line.
 - [`deny.toml` leaves out the shipped Windows target](deny-targets-windows.md)
 - [Read the terminal through ttyr or keep crossterm](terminal-crossterm-or-ttyr.md)
 
-## Next: 0.8.1
-
-- [The scan-cache key is copied by value and not wiped](scan-cache-key-not-wiped.md)
-
 ## Chains and sending
 
 - [Ethereum and BSC balances are capped at 64 bits](evm-balance-cap.md)

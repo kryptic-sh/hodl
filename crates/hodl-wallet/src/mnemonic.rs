@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use bip39::{Language, Mnemonic};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
+use crate::boxed_secret;
 use crate::error::{Result, WalletError};
 
 /// Number of words in a BIP-39 mnemonic.
@@ -48,10 +49,7 @@ impl ZeroizeOnDrop for Seed {}
 impl Seed {
     /// A seed holding a copy of `bytes`.
     pub fn copy_of(bytes: &[u8; 64]) -> Self {
-        // Filled where it stays: boxing a filled array would leave it behind.
-        let mut seed = Box::new(Zeroizing::new([0u8; 64]));
-        seed.copy_from_slice(bytes);
-        Self(seed)
+        Self(boxed_secret(bytes))
     }
 
     pub fn as_bytes(&self) -> &[u8; 64] {

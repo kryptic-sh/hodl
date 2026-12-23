@@ -155,6 +155,8 @@ and this project adheres to
 - The parsed recovery words, the working memory of the password's key derivation
   (Argon2id), the hasher that makes the scan-cache key and Monero's scalars are
   wiped once used, where they were freed as they were.
+- The key of the scan cache is wiped however its use ends. Unlocking a wallet
+  left a copy of it in memory.
 
 ## [0.8.0] - 2026-12-23
 

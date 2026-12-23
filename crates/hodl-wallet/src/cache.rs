@@ -24,7 +24,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use rand::Rng;
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::error::{Result, WalletError};
 
@@ -44,11 +44,13 @@ const CACHE_KEY_DOMAIN: &[u8] = b"hodl-cache-v1\0";
 /// The seed is already 512 bits of high-entropy material (BIP-39
 /// PBKDF2-HMAC-SHA512), so a plain SHA-256 over `domain || seed` is
 /// sufficient. No password / Argon2 cost — the unlock step already paid it.
-pub fn derive_cache_key(seed: &[u8; 64]) -> [u8; KEY_LEN] {
+pub fn derive_cache_key(seed: &[u8; 64]) -> Zeroizing<[u8; KEY_LEN]> {
     let mut h = Sha256::new();
     h.update(CACHE_KEY_DOMAIN);
     h.update(seed);
-    h.finalize().into()
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    h.finalize_into((&mut *key).into());
+    key
 }
 
 /// Encrypt a plaintext payload with a cache key. Returns the full blob
@@ -65,8 +67,7 @@ pub fn encrypt_with(
     key: &[u8; KEY_LEN],
     nonce_bytes: &[u8; NONCE_LEN],
 ) -> Result<Vec<u8>> {
-    let mut key_copy = *key;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_copy));
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
     let nonce = Nonce::from_slice(nonce_bytes);
     let aad = build_header();
     let ct_and_tag = cipher
@@ -78,7 +79,6 @@ pub fn encrypt_with(
             },
         )
         .map_err(|e| WalletError::Encrypt(e.to_string()))?;
-    key_copy.zeroize();
 
     let mut out = Vec::with_capacity(HEADER_LEN + NONCE_LEN + ct_and_tag.len());
     out.extend_from_slice(&aad);
@@ -105,17 +105,14 @@ pub fn decrypt(blob: &[u8], key: &[u8; KEY_LEN]) -> Result<Vec<u8>> {
     let nonce_bytes: [u8; NONCE_LEN] = blob[HEADER_LEN..HEADER_LEN + NONCE_LEN].try_into().unwrap();
     let ct = &blob[HEADER_LEN + NONCE_LEN..];
 
-    let mut key_copy = *key;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_copy));
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
     let aad = build_header();
-    let pt = cipher
+    cipher
         .decrypt(
             Nonce::from_slice(&nonce_bytes),
             Payload { msg: ct, aad: &aad },
         )
-        .map_err(|_| WalletError::Decrypt);
-    key_copy.zeroize();
-    pt
+        .map_err(|_| WalletError::Decrypt)
 }
 
 fn build_header() -> [u8; HEADER_LEN] {
@@ -127,6 +124,8 @@ fn build_header() -> [u8; HEADER_LEN] {
 
 #[cfg(test)]
 mod tests {
+    use zeroize::ZeroizeOnDrop;
+
     use super::*;
 
     #[test]
@@ -164,6 +163,17 @@ mod tests {
         let a = encrypt_with(b"x", &key, &nonce).unwrap();
         let b = encrypt_with(b"x", &key, &nonce).unwrap();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn the_key_is_the_hash_of_the_domain_and_seed_and_is_wiped() {
+        fn wipes<T: ZeroizeOnDrop>(_: &T) {}
+        let mut input = CACHE_KEY_DOMAIN.to_vec();
+        input.extend_from_slice(&[7; 64]);
+        let expected: [u8; KEY_LEN] = Sha256::digest(&input).into();
+        let key = derive_cache_key(&[7; 64]);
+        wipes(&key);
+        assert_eq!(*key, expected);
     }
 
     #[test]

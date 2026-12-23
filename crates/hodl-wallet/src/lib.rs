@@ -20,12 +20,21 @@ pub use meta::WalletMeta;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use zeroize::ZeroizeOnDrop;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::derive::{ExtendedPrivKey, derive_path, master_from_seed};
 use crate::error::{Result, WalletError};
 use crate::mnemonic::Seed;
 use crate::vault::{KdfParams, VaultPlaintext};
+
+/// A copy of `secret` on the heap, wiped on drop. Moving the box leaves no copy
+/// of the bytes behind.
+pub fn boxed_secret<const N: usize>(secret: &[u8; N]) -> Box<Zeroizing<[u8; N]>> {
+    // Filled where it stays: boxing a filled array would leave it behind.
+    let mut boxed = Box::new(Zeroizing::new([0u8; N]));
+    boxed.copy_from_slice(secret);
+    boxed
+}
 
 /// On-disk representation of a wallet — a path to a vault file and the file's
 /// encrypted bytes. Holds nothing sensitive in plaintext.
@@ -128,7 +137,7 @@ impl UnlockedWallet {
     /// Derive a 32-byte ChaCha20-Poly1305 key for encrypting on-disk caches
     /// (scan results, etc) under this wallet. Cheap (single SHA-256) — safe to
     /// recompute as needed; the seed is the only sensitive input.
-    pub fn cache_key(&self) -> [u8; cache::KEY_LEN] {
+    pub fn cache_key(&self) -> Zeroizing<[u8; cache::KEY_LEN]> {
         cache::derive_cache_key(self.seed.as_bytes())
     }
 }
