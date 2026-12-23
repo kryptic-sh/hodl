@@ -1,5 +1,37 @@
 # Backlog
 
+## Write a refactor plan: file sizes, seams and names (asked by the owner, 2026-12-23)
+
+`AGENTS.md` now carries the org-wide rules on file size, seams, splitting and
+naming. Write the plan that brings this repo in line with them, as
+`docs/plan/NN-file-splits.md`, listed in `docs/plan/00-index.md` (neither exists
+yet). No split starts before the plan is reviewed.
+
+No file is past the limits (1,500 production or 3,000 test lines) at `19efd89`,
+so the plan may turn out to be a short list, or to find nothing to do.
+
+Between 1,000 and 1,500 production lines, to check for a second responsibility:
+`crates/hodl-tui/src/send.rs` (1,445), `crates/hodl-tui/src/account.rs` (1,151),
+`crates/hodl-tui/src/app.rs` (1,081).
+
+The plan needs:
+
+- **Seams.** Read each file whole and list its responsibilities; name each new
+  module for what it owns. The line counts say where to look, not where to cut.
+- **Long functions** that need cutting at their steps, whatever their file's
+  size (not measured yet).
+- **Names** that break the naming rules, listed from a read of the config keys,
+  environment variables, CLI flags, constants, tests and modules (not checked
+  yet). Existing names that break the rules are renamed too, each in a commit of
+  its own.
+- **Order:** one slice per file. No other plan is open; `release/v0.8.0` changes
+  `send.rs`, so its split waits for that branch to land or is a script that can
+  be rerun after it.
+- **Secrets.** All three files hold `zeroize()` wipe sites or own what is wiped
+  on drop. The plan must say that every slice keeps the zeroize rules in
+  `AGENTS.md`: a move carries each wipe with its code, and a cut adds no
+  by-value copy of a secret and no exit path that skips a wipe.
+
 ## Scope PR CI runs to the jobs a change needs (asked by the owner, 2026-11-28)
 
 A pull request runs every CI job, whatever files it touches. Run only the jobs
@@ -49,6 +81,57 @@ default or release build turns on: without it there are no `--keyring` flags, no
 which crossterm sends for Shift-Tab, so it reaches `hjkl_form` as `Key::Null`.
 The form moves focus back on `Key::Tab` with `shift` set. Found by reading
 (2026-12-22), not by running it.
+
+## A config file that fails to parse is silently ignored
+
+Found by reading (2026-12-23), not run. In `v0.7.1` and on `release/v0.8.0` too.
+
+- `load_config` in `crates/hodl-tui/src/app.rs` and
+  `splash_enabled_from_data_root` in `crates/hodl-tui/src/lib.rs` call
+  `Config::load(..).unwrap_or_default()`, so one parse error drops every user
+  setting. Nothing is shown or logged.
+- Effect: Tor goes off and custom endpoints give way to the public defaults.
+  Unlocking scans at once, so the user's IP and addresses go to the public
+  servers without Tor.
+- Saving in Settings then overwrites the user's file with those defaults and
+  whatever the form holds (`SettingsState::try_save`).
+- Triggers include `[[chains.bsc_mainnet.tokens]]`, a `[tor]` table with only
+  `enabled` (the fields of `TorConfig` have no serde default), and any other
+  parse error, such as a syntax slip or a mistyped chain name. A mistyped
+  optional key is ignored instead, so `[torr]` also leaves Tor off without a
+  message; reporting parse errors does not cover that.
+- The `TokenSpec` doc comment in `crates/hodl-config/src/config.rs` gives that
+  `bsc_mainnet` key; the accepted one is `bsc-mainnet`. The changelog entry for
+  token balances writes `[chains.bsc_mainnet.tokens]`, which fails even with the
+  right chain name, as `tokens` is an array.
+- To decide: refuse to start, or run on the defaults and show the error. The doc
+  comment needs fixing either way.
+
+## The scan-cache key is copied by value and not wiped
+
+Found by reading (2026-12-23), against the zeroize rules in `AGENTS.md`. Other
+copies of the key were not audited.
+
+- `ScanCache::open` (`crates/hodl-tui/src/scan_cache.rs`) takes the cache key,
+  derived from the seed, as `[u8; KEY_LEN]` by value, and the caller's `key`
+  local in `crates/hodl-tui/src/app.rs` is never zeroized. Only the copy the
+  `ScanCache` owns is wiped on drop.
+- `encrypt_with` (`crates/hodl-wallet/src/cache.rs`) returns on an encryption
+  error before it wipes `key_copy`.
+
+## The "KDF strength" setting does nothing
+
+Found by reading (2026-12-23). Settings saves `Config::kdf`, but
+`crates/hodl-tui/src/onboarding.rs` always creates and restores wallets with
+`KdfParams::default()`, and nothing else turns a `KdfPreset` into parameters.
+
+## The Monero LWS client ignores the Tor proxy
+
+Found by reading (2026-12-23). `ActiveChain::from_chain_id`
+(`crates/hodl-tui/src/active_chain.rs`) builds the client with
+`LwsClient::new(url)`, not `with_socks5`. No traffic goes out today:
+`MoneroChain::balance` and `history` return an error before any request. Fix it
+before wiring either up.
 
 ## CI
 
