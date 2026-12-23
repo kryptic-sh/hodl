@@ -163,6 +163,21 @@ mod tests {
         wipes::<sha2::Sha256>();
     }
 
+    /// The file is made by `testdata/v0.8.0/make.py`, apart from hodl, as hodl
+    /// 0.8.0 writes one.
+    #[test]
+    fn a_vault_as_0_8_0_wrote_it_still_unlocks() {
+        let tmp = TempDir::new().unwrap();
+        storage::ensure_wallets_dir(tmp.path()).unwrap();
+        let stored = include_bytes!("../testdata/v0.8.0/w.vault");
+        std::fs::write(storage::vault_path(tmp.path(), "w"), stored).unwrap();
+
+        let wallet = Wallet::open(tmp.path(), "w").unwrap();
+        let unlocked = wallet.unlock(b"not a real password").unwrap();
+        let seed: [u8; 64] = std::array::from_fn(|i| i as u8);
+        assert_eq!(unlocked.seed().as_bytes(), &seed);
+    }
+
     #[test]
     fn create_unlock_round_trip() {
         let tmp = TempDir::new().unwrap();

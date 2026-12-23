@@ -206,10 +206,8 @@ and leaves no exit path without its wipe.
    `Eip1559Tx` signed with a fixed key, checked once against an independent
    implementation, with one case whose `r` or `s` starts with a zero byte.
    `sign_and_recover` recovers nothing today.
-4. **Pin the stored formats.** Tests only. A vault blob and a cache blob as hex,
-   written with a fixed salt and nonce and opened again; a `WalletScan`, a
-   config with every key, an address book and a `known_hosts.toml` as 0.8.0
-   writes them. These also guard the `argon2` and `chacha20poly1305` upgrades.
+4. **Pin the other stored formats.** Tests only. A config with every key, an
+   address book and a `known_hosts.toml` as 0.8.0 writes them.
 5. **Shared lints.** Add `[workspace.lints.clippy]`, turn it on in every member
    and fix what it finds. It goes first because `redundant_pub_crate` and
    `use_self` decide how moved items are written. Must not change behaviour:
@@ -297,8 +295,8 @@ function, plus what is named here.
     disk; slices 2 and 3 stay green), the Electrum method names without `get_`
     (the wire method strings stay), `keys` to `input`, the `FIELD_*` constants,
     `total_balance_atoms`, `parse_address`, `FollowedBroadcasts`, `m_cost_kib`
-    (slice 4 proves the vault bytes). Also drop the `psbt` module, which holds
-    only re-exports by then.
+    (the stored vault test proves the vault bytes). Also drop the `psbt` module,
+    which holds only re-exports by then.
 
 ### Idiom
 
@@ -364,9 +362,9 @@ send on a test network per chain family that can send.
    function.
 5. No other plan is open. No branch but Dependabot's holds unmerged work.
 6. The open Dependabot pull requests change only the manifests and the lockfile
-   today. `argon2` and `chacha20poly1305` wait for slice 4. An upgrade that
-   needs code (`bip39` 3 in `mnemonic.rs`, `bls12_381` in the Navio crate) does
-   not cross any move.
+   today. The stored vault and scan cache tests guard the `argon2` and
+   `chacha20poly1305` upgrades. An upgrade that needs code (`bip39` 3 in
+   `mnemonic.rs`, `bls12_381` in the Navio crate) does not cross any move.
 
 ## Left alone
 

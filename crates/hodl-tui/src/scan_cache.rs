@@ -264,6 +264,28 @@ mod tests {
         assert_eq!(got.used.len(), 1);
     }
 
+    /// The file is made by `make.py` beside it, apart from hodl, as hodl 0.8.0
+    /// writes one.
+    #[test]
+    fn a_scan_cache_as_0_8_0_wrote_it_is_still_read() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("cache").join("w");
+        std::fs::create_dir_all(&dir).unwrap();
+        let stored = include_bytes!("../../hodl-wallet/testdata/v0.8.0/btc-scan.bin");
+        std::fs::write(dir.join("btc.cache"), stored).unwrap();
+
+        let seed: [u8; 64] = std::array::from_fn(|i| i as u8);
+        let key = wallet_cache::derive_cache_key(&seed);
+        let cache = ScanCache::open(tmp.path(), "w", &key);
+        let scan = cache.get(ChainId::Bitcoin).expect("read");
+        assert_eq!((scan.total.confirmed, scan.total.pending), (12_345, 678));
+        assert_eq!(scan.highest_index_receive, 1);
+        assert_eq!(
+            scan.used[0].address,
+            "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_cached_scan_is_the_users_alone() {
