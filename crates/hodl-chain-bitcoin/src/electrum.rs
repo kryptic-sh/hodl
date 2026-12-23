@@ -2,7 +2,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 
-use hodl_core::error::{Error, Result};
+use hodl_core::Cancel;
+use hodl_core::error::{Error, Result, server_text};
 use hodl_core::proxy::parse_socks5_url;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,6 +20,7 @@ impl<T: std::io::Read + Write + Send> ReadWrite for T {}
 pub struct ElectrumClient {
     reader: BufReader<Box<dyn ReadWrite>>,
     id: u64,
+    cancel: Cancel,
 }
 
 impl ElectrumClient {
@@ -28,7 +30,14 @@ impl ElectrumClient {
         Self {
             reader: BufReader::new(transport),
             id: 0,
+            cancel: Cancel::default(),
         }
+    }
+
+    /// Send no request once `cancel` is cancelled.
+    pub fn with_cancel(mut self, cancel: Cancel) -> Self {
+        self.cancel = cancel;
+        self
     }
 
     /// Open a plain TCP connection.
@@ -137,6 +146,7 @@ impl ElectrumClient {
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.cancel.check()?;
         let req = json!({
             "jsonrpc": "2.0",
             "id": self.next_id(),
@@ -159,6 +169,7 @@ impl ElectrumClient {
             .map_err(|e| Error::Network(format!("JSON decode: {e}")))?;
 
         if let Some(err) = resp.get("error").filter(|e| !e.is_null()) {
+            let err = server_text(&err.to_string());
             return Err(Error::Network(format!("Electrum error: {err}")));
         }
         Ok(resp["result"].clone())

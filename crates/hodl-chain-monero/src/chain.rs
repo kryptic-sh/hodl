@@ -64,7 +64,7 @@ impl Chain for MoneroChain {
         Ok(Address::new(addr, self.params.chain_id))
     }
 
-    fn balance(&self, addr: &Address) -> Result<Amount> {
+    fn balance(&self, _addr: &Address) -> Result<Amount> {
         let lws = self.lws.as_ref().ok_or_else(|| {
             Error::Endpoint(
                 "Monero balance requires an LWS endpoint. Configure one via config.toml \
@@ -81,10 +81,7 @@ impl Chain for MoneroChain {
         // LWS login/auth with a view key is the wallet layer's responsibility;
         // balance() here is a protocol stub that will be wired up in M8 when
         // the wallet layer passes through the view key alongside the address.
-        tracing::debug!(
-            "MoneroChain::balance called for {}; LWS endpoint present",
-            addr.as_str()
-        );
+        tracing::debug!("MoneroChain::balance called; LWS endpoint present");
         let _ = lws; // used above in is_some check
         Err(Error::Chain(
             "MoneroChain::balance requires the view key for LWS authentication. \
@@ -94,17 +91,14 @@ impl Chain for MoneroChain {
         ))
     }
 
-    fn history(&self, addr: &Address) -> Result<Vec<TxRef>> {
+    fn history(&self, _addr: &Address) -> Result<Vec<TxRef>> {
         let lws = self.lws.as_ref().ok_or_else(|| {
             Error::Endpoint(
                 "Monero history requires an LWS endpoint. Configure one via config.toml."
                     .to_string(),
             )
         })?;
-        tracing::debug!(
-            "MoneroChain::history called for {}; LWS endpoint present",
-            addr.as_str()
-        );
+        tracing::debug!("MoneroChain::history called; LWS endpoint present");
         let _ = lws;
         Err(Error::Chain(
             "MoneroChain::history requires the view key for LWS authentication. \

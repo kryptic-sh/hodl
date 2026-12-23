@@ -2,35 +2,36 @@
 
 use crate::error::{Error, Result};
 
-/// Parse a `socks5://host:port` URL into `(host, port)`.
-///
-/// Accepts only the `socks5` scheme; anything else is an error.
-pub fn parse_socks5_url(url: &str) -> Result<(String, u16)> {
-    let rest = url
-        .strip_prefix("socks5://")
-        .ok_or_else(|| Error::Endpoint(format!("proxy URL must start with socks5://: {url}")))?;
+/// The error for a proxy URL hodl cannot use. It names the setting and never
+/// repeats the URL, which can hold a password.
+fn bad_proxy() -> Error {
+    Error::Endpoint(
+        "tor.socks5 must be socks5://[user:password@]host:port, or the same with socks5h://".into(),
+    )
+}
 
+/// What follows the scheme of a proxy URL. Only SOCKS5 is taken: with any other
+/// scheme host names can be resolved here, outside the proxy.
+pub(crate) fn socks5_authority(url: &str) -> Result<&str> {
+    url.strip_prefix("socks5://")
+        .or_else(|| url.strip_prefix("socks5h://"))
+        .ok_or_else(bad_proxy)
+}
+
+/// Parse a `socks5://host:port` or `socks5h://host:port` URL into
+/// `(host, port)`. Both resolve names on the proxy's side.
+pub fn parse_socks5_url(url: &str) -> Result<(String, u16)> {
     // Strip optional trailing slash.
-    let rest = rest.trim_end_matches('/');
+    let rest = socks5_authority(url)?.trim_end_matches('/');
 
     // Split off userinfo if present (user:pass@host:port).
-    let hostport = if let Some(at_pos) = rest.rfind('@') {
-        &rest[at_pos + 1..]
-    } else {
-        rest
-    };
+    let hostport = rest.rsplit_once('@').map_or(rest, |(_, hostport)| hostport);
 
-    let (host, port_str) = hostport
-        .rsplit_once(':')
-        .ok_or_else(|| Error::Endpoint(format!("proxy URL missing port: {url}")))?;
-
+    let (host, port_str) = hostport.rsplit_once(':').ok_or_else(bad_proxy)?;
     if host.is_empty() {
-        return Err(Error::Endpoint(format!("proxy URL missing host: {url}")));
+        return Err(bad_proxy());
     }
-
-    let port = port_str
-        .parse::<u16>()
-        .map_err(|_| Error::Endpoint(format!("proxy URL invalid port: {url}")))?;
+    let port = port_str.parse::<u16>().map_err(|_| bad_proxy())?;
 
     Ok((host.to_string(), port))
 }

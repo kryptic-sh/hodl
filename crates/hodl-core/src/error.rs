@@ -35,3 +35,51 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// The most of a server's error text that hodl repeats.
+const SERVER_TEXT_CHARS: usize = 200;
+/// The length of a hash in hex. A longer run of digits is not one.
+const HASH_HEX_CHARS: usize = 64;
+
+/// A server's error text as far as a message or the log repeats it. A server
+/// may echo the transaction it refused, which names the wallet's addresses.
+pub fn server_text(text: &str) -> String {
+    let mut out = String::new();
+    // Each piece is a run of hex digits and the character that ends it.
+    for piece in text.split_inclusive(|c: char| !c.is_ascii_hexdigit()) {
+        let digits = piece
+            .find(|c: char| !c.is_ascii_hexdigit())
+            .unwrap_or(piece.len());
+        if digits > HASH_HEX_CHARS {
+            out.push('…');
+            out.push_str(&piece[digits..]);
+        } else {
+            out.push_str(piece);
+        }
+    }
+    if let Some((end, _)) = out.char_indices().nth(SERVER_TEXT_CHARS) {
+        out.truncate(end);
+        out.push('…');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_echoed_transaction_is_left_out_of_a_server_error() {
+        let hash = "a".repeat(HASH_HEX_CHARS);
+        let raw = "0f".repeat(HASH_HEX_CHARS);
+        let shown = server_text(&format!("refused {hash}: [0x{raw}] fee"));
+        assert_eq!(shown, format!("refused {hash}: [0x…] fee"));
+    }
+
+    #[test]
+    fn a_long_server_error_is_cut() {
+        let shown = server_text(&"é ".repeat(SERVER_TEXT_CHARS));
+        assert_eq!(shown.chars().count(), SERVER_TEXT_CHARS + 1);
+        assert!(shown.ends_with('…'));
+    }
+}

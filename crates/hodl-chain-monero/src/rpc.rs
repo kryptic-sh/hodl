@@ -25,7 +25,10 @@ impl RpcTransport for UreqTransport {
             .post(&url)
             .header("Content-Type", "application/json")
             .send(body)
-            .map_err(|e| Error::Network(format!("daemon post {path}: {e}")))?;
+            .map_err(|e| {
+                let why = hodl_core::http::error_without_url(e);
+                Error::Network(format!("daemon post {path}: {why}"))
+            })?;
         resp.into_body()
             .read_to_string()
             .map_err(|e| Error::Network(format!("daemon read {path}: {e}")))

@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use hodl_core::error::{Error, Result};
+use hodl_core::Cancel;
+use hodl_core::error::{Error, Result, server_text};
 use serde_json::{Value, json};
 
 /// Swappable transport — lets tests inject a mock without touching ureq.
@@ -22,7 +23,10 @@ impl JsonRpcTransport for UreqTransport {
             .post(&self.url)
             .header("Content-Type", "application/json")
             .send(body)
-            .map_err(|e| Error::Network(format!("ureq send: {e}")))?;
+            .map_err(|e| {
+                let why = hodl_core::http::error_without_url(e);
+                Error::Network(format!("ureq send: {why}"))
+            })?;
         resp.into_body()
             .read_to_string()
             .map_err(|e| Error::Network(format!("ureq read: {e}")))
@@ -36,6 +40,7 @@ impl JsonRpcTransport for UreqTransport {
 pub struct EthRpcClient {
     transport: Arc<dyn JsonRpcTransport>,
     seq: Arc<AtomicU64>,
+    cancel: Cancel,
 }
 
 impl EthRpcClient {
@@ -44,6 +49,7 @@ impl EthRpcClient {
         Self {
             transport: Arc::new(UreqTransport { agent, url }),
             seq: Arc::new(AtomicU64::new(1)),
+            cancel: Cancel::default(),
         }
     }
 
@@ -53,6 +59,7 @@ impl EthRpcClient {
         Ok(Self {
             transport: Arc::new(UreqTransport { agent, url }),
             seq: Arc::new(AtomicU64::new(1)),
+            cancel: Cancel::default(),
         })
     }
 
@@ -61,7 +68,14 @@ impl EthRpcClient {
         Self {
             transport,
             seq: Arc::new(AtomicU64::new(1)),
+            cancel: Cancel::default(),
         }
+    }
+
+    /// Send no request once `cancel` is cancelled.
+    pub fn with_cancel(mut self, cancel: Cancel) -> Self {
+        self.cancel = cancel;
+        self
     }
 
     fn next_id(&self) -> u64 {
@@ -69,6 +83,7 @@ impl EthRpcClient {
     }
 
     fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.cancel.check()?;
         let id = self.next_id();
         let body = json!({
             "jsonrpc": "2.0",
@@ -83,6 +98,7 @@ impl EthRpcClient {
             .map_err(|e| Error::Network(format!("parse response: {e}")))?;
 
         if let Some(err) = resp.get("error") {
+            let err = server_text(&err.to_string());
             return Err(Error::Network(format!("json-rpc error: {err}")));
         }
         resp.get("result")
@@ -225,6 +241,21 @@ mod tests {
     fn eth_chain_id_round_trip() {
         let client = mock_client(r#"{"jsonrpc":"2.0","id":1,"result":"0x1"}"#);
         assert_eq!(client.eth_chain_id().unwrap(), 1u64);
+    }
+
+    #[test]
+    fn a_cancelled_client_sends_nothing() {
+        struct Unreachable;
+        impl JsonRpcTransport for Unreachable {
+            fn call(&self, _body: &str) -> Result<String> {
+                panic!("a request after cancel")
+            }
+        }
+        let cancel = Cancel::default();
+        let client =
+            EthRpcClient::with_transport(Arc::new(Unreachable)).with_cancel(cancel.clone());
+        cancel.cancel();
+        assert!(client.eth_chain_id().is_err());
     }
 
     #[test]

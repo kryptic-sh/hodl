@@ -50,7 +50,7 @@ impl EthereumChain {
 
         loop {
             let addr_str = derive::derive_address(seed, account, 0)?;
-            debug!("eth scan account={account} address={addr_str}");
+            debug!("eth scan account={account}");
 
             let native = self.rpc.eth_get_balance(&addr_str)?;
 

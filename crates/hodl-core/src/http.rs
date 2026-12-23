@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::error::{Error, Result};
+use crate::proxy::socks5_authority;
 
 /// How long to wait for a TCP connection before giving up.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -24,17 +25,23 @@ pub fn agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
-/// Parse a proxy URL such as `socks5://127.0.0.1:9050` (Tor).
+/// Parse a proxy URL such as `socks5://127.0.0.1:9050` (Tor). `socks5://` and
+/// `socks5h://` only.
 ///
 /// A `socks5://` proxy resolves host names on the proxy's side, as
 /// `socks5h://` does. ureq resolves them locally for `socks5://`, which over
 /// Tor would send every endpoint's name to the local resolver in the clear.
 pub fn socks_proxy(url: &str) -> Result<ureq::Proxy> {
-    let url = match url.strip_prefix("socks5://") {
-        Some(rest) => format!("socks5h://{rest}"),
-        None => url.to_string(),
-    };
-    ureq::Proxy::new(&url).map_err(|e| Error::Endpoint(format!("invalid proxy: {e}")))
+    let url = format!("socks5h://{}", socks5_authority(url)?);
+    ureq::Proxy::new(&url).map_err(|_| Error::Endpoint("tor.socks5 is not a proxy URL".into()))
+}
+
+/// A request error as text, without the URL, which can carry an API key.
+pub fn error_without_url(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::BadUri(_) => "bad endpoint URL".to_string(),
+        e => e.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -53,6 +60,27 @@ mod tests {
     fn socks5h_is_kept() {
         let proxy = socks_proxy("socks5h://127.0.0.1:9050").unwrap();
         assert!(!proxy.resolve_target());
+    }
+
+    #[test]
+    fn only_socks5_is_taken() {
+        for url in [
+            "socks4://127.0.0.1:9050",
+            "socks4a://127.0.0.1:9050",
+            "socks://127.0.0.1:9050",
+            "http://user:SECRET@127.0.0.1:9050",
+            "127.0.0.1:9050",
+        ] {
+            let message = socks_proxy(url).expect_err(url).to_string();
+            assert!(message.contains("tor.socks5"), "{message}");
+            assert!(!message.contains("SECRET"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_request_error_does_not_repeat_the_url() {
+        let e = ureq::Error::BadUri("https://node/v3/SECRET is missing host".into());
+        assert!(!error_without_url(e).contains("SECRET"));
     }
 
     #[test]
