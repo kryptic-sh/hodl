@@ -18,7 +18,7 @@
 //! KDF: Argon2id, default `m=64 MiB, t=3, p=1`. Output is the
 //! 32-byte ChaCha20-Poly1305 key.
 
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use rand::Rng;
@@ -156,9 +156,11 @@ fn derive_key(password: &[u8], salt: &[u8], params: KdfParams) -> Result<Zeroizi
     )
     .map_err(|e| WalletError::Kdf(e.to_string()))?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, p);
+    // Argon2 wipes no memory that it allocates itself, so it is given ours.
+    let mut memory = Zeroizing::new(vec![Block::default(); argon.params().block_count()]);
     let mut out = Zeroizing::new([0u8; KEY_LEN]);
     argon
-        .hash_password_into(password, salt, &mut *out)
+        .hash_password_into_with_memory(password, salt, &mut *out, memory.as_mut_slice())
         .map_err(|e| WalletError::Kdf(e.to_string()))?;
     Ok(out)
 }
@@ -281,6 +283,22 @@ mod tests {
         fn wipes<T: ZeroizeOnDrop>(_: &T) {}
         wipes(&derive_key(b"pw", &[0; SALT_LEN], KdfParams::testing()).unwrap());
         wipes(&VaultPlaintext::new(vec![1]).encode().unwrap());
+    }
+
+    #[test]
+    fn the_key_is_the_one_argon2_gives_in_its_own_memory() {
+        let KdfParams {
+            m_cost,
+            t_cost,
+            parallelism,
+        } = KdfParams::testing();
+        let p = Params::new(m_cost, t_cost, parallelism, Some(KEY_LEN)).unwrap();
+        let mut expected = [0u8; KEY_LEN];
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, p)
+            .hash_password_into(b"pw", &[7; SALT_LEN], &mut expected)
+            .unwrap();
+        let key = derive_key(b"pw", &[7; SALT_LEN], KdfParams::testing()).unwrap();
+        assert_eq!(*key, expected);
     }
 
     #[test]

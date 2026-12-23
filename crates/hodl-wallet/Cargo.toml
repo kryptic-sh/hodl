@@ -10,10 +10,10 @@ authors.workspace = true
 publish = false
 
 [dependencies]
-sha2.workspace = true
-bip39.workspace = true
+sha2 = { workspace = true, features = ["zeroize"] }
+bip39 = { workspace = true, features = ["zeroize"] }
 bip32.workspace = true
-argon2.workspace = true
+argon2 = { workspace = true, features = ["zeroize"] }
 chacha20poly1305.workspace = true
 rand.workspace = true
 zeroize.workspace = true

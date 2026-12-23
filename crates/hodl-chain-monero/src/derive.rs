@@ -11,7 +11,7 @@
 //!   view_key  = sc_reduce32(keccak256(spend_key))
 
 use bip32::{DerivationPath, XPrv};
-use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
+use curve25519_dalek::edwards::EdwardsPoint;
 use curve25519_dalek::scalar::Scalar;
 use hodl_core::error::{Error, Result};
 use tiny_keccak::{Hasher, Keccak};
@@ -38,7 +38,7 @@ fn keccak256(input: &[u8]) -> Zeroizing<[u8; 32]> {
 /// Equivalent to Monero's sc_reduce32. Uses curve25519-dalek which
 /// implements the reduction internally via from_bytes_mod_order.
 fn sc_reduce32(input: &[u8; 32]) -> Zeroizing<[u8; 32]> {
-    let s = Scalar::from_bytes_mod_order(*input);
+    let s = Zeroizing::new(Scalar::from_bytes_mod_order(*input));
     Zeroizing::new(s.to_bytes())
 }
 
@@ -68,8 +68,8 @@ pub fn derive_keys(seed: &[u8; 64]) -> Result<MoneroKeys> {
 ///
 /// Monero public key = secret * G, where G is the ed25519 basepoint.
 pub fn pubkey_from_secret(secret: &[u8; 32]) -> [u8; 32] {
-    let s = Scalar::from_bytes_mod_order(*secret);
-    (ED25519_BASEPOINT_POINT * s).compress().to_bytes()
+    let s = Zeroizing::new(Scalar::from_bytes_mod_order(*secret));
+    EdwardsPoint::mul_base(&s).compress().to_bytes()
 }
 
 /// Encode a standard Monero address.

@@ -146,6 +146,14 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    /// Each does so only with a feature of its library turned on.
+    #[test]
+    fn the_libraries_wipe_what_they_hold() {
+        fn wipes<T: ZeroizeOnDrop>() {}
+        wipes::<bip39::Mnemonic>();
+        wipes::<sha2::Sha256>();
+    }
+
     #[test]
     fn create_unlock_round_trip() {
         let tmp = TempDir::new().unwrap();

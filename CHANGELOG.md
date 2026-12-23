@@ -152,6 +152,9 @@ and this project adheres to
 - Private keys that hodl derives, to sign a send or to work out an Ethereum, BNB
   or Monero address, are wiped after use, those of a send whose signing fails
   too. They were left in memory.
+- The parsed recovery words, the working memory of the password's key derivation
+  (Argon2id), the hasher that makes the scan-cache key and Monero's scalars are
+  wiped once used, where they were freed as they were.
 
 ## [0.8.0] - 2026-12-23
 
