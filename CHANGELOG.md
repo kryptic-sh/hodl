@@ -95,6 +95,11 @@ and this project adheres to
   | Ethereum            | 10,000 gwei/gas | 0.5 ETH   |
   | BNB Smart Chain     | 1,000 gwei/gas  | 0.1 BNB   |
 
+- **Breaking: an Electrum URL with an unknown scheme, or a `tls` value that
+  disagrees with it, stops hodl at start.** Anything but `ssl://` and `tls://`,
+  `SSL://` and typos included, connected in plain text, and `tls` was never
+  read, so your addresses and transactions could cross the network unencrypted.
+  Write `ssl://` or `tls://` with `tls = true`, or `tcp://` with `tls = false`.
 - Dependencies updated to clear the advisories that turned `cargo-deny` red:
   RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 in `serde_json`
   (1.0.154 → 1.0.157), and the yanked `serde`, `serde_core` and `serde_derive`

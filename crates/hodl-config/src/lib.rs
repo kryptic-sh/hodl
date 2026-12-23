@@ -13,6 +13,7 @@ mod known_hosts;
 pub use address_book::{AddressBook, Contact};
 pub use config::{
     ChainConfig, Config, Endpoint, KdfPreset, LockConfig, TokenSpec, TorConfig, UiConfig,
+    electrum_url_tls,
 };
 pub use error::ConfigError;
 pub use file::write_atomic;

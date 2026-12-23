@@ -8,7 +8,7 @@ use hodl_chain_bitcoin::electrum::{ElectrumClient, Utxo};
 use hodl_chain_bitcoin::{BitcoinChain, InputHint, NetworkParams as BtcNetworkParams};
 use hodl_chain_ethereum::{EthRpcClient, EthereumChain, NetworkParams as EthNetworkParams};
 use hodl_chain_monero::{LwsClient, MoneroChain, NetworkParams as XmrNetworkParams};
-use hodl_config::{Config, Endpoint, KnownHosts, TokenSpec};
+use hodl_config::{Config, Endpoint, KnownHosts, TokenSpec, electrum_url_tls};
 use hodl_core::error::{Error, Result};
 use hodl_core::{
     Address, Amount, Cancel, Chain, ChainId, FeeRate, SendParams, SignedTx, TxId, UnsignedTx,
@@ -383,8 +383,9 @@ fn pin_first_use(
     }
 }
 
-/// Connect to an Electrum server from a URL like `ssl://host:60002` or
-/// `tcp://host:50001`. Routes through SOCKS5 if `proxy` is `Some("socks5://…")`.
+/// Connect to an Electrum server from a URL like `ssl://host:60002` (or
+/// `tls://`) or `tcp://host:50001`; any other scheme is refused. Routes through
+/// SOCKS5 if `proxy` is `Some("socks5://…")`.
 ///
 /// For TLS connections, TOFU cert pinning is enforced via `known_hosts`. On a
 /// fresh first-connect the server's leaf cert fingerprint is recorded in
@@ -404,7 +405,7 @@ pub fn electrum_connect(
     };
     let shown = url_host(url);
 
-    let (scheme, rest) = url
+    let (_, rest) = url
         .split_once("://")
         .ok_or_else(|| Error::Network(format!("invalid Electrum URL (missing scheme): {shown}")))?;
     // What precedes an `@` would be taken for the host, and printed with it.
@@ -421,8 +422,11 @@ pub fn electrum_connect(
         .parse()
         .map_err(|_| Error::Network(format!("invalid port in Electrum URL: {shown}")))?;
 
-    let mut client = match (scheme, proxy) {
-        ("ssl" | "tls", Some(p)) => {
+    let tls = electrum_url_tls(url)
+        .ok_or_else(|| Error::Network(format!("unknown scheme in Electrum URL: {shown}")))?;
+
+    let mut client = match (tls, proxy) {
+        (true, Some(p)) => {
             let host_port = format!("{host}:{port}");
             let pinned = known_hosts
                 .lock()
@@ -435,7 +439,7 @@ pub fn electrum_connect(
             }
             client
         }
-        ("ssl" | "tls", None) => {
+        (true, None) => {
             let host_port = format!("{host}:{port}");
             let pinned = known_hosts
                 .lock()
@@ -448,8 +452,8 @@ pub fn electrum_connect(
             }
             client
         }
-        (_, Some(p)) => ElectrumClient::connect_tcp_via_socks5(host, port, p)?,
-        (_, None) => ElectrumClient::connect_tcp(host, port)?,
+        (false, Some(p)) => ElectrumClient::connect_tcp_via_socks5(host, port, p)?,
+        (false, None) => ElectrumClient::connect_tcp(host, port)?,
     }
     .with_cancel(cancel.clone());
 
@@ -666,6 +670,26 @@ mod tests {
             let message = refused.err().expect(url).to_string();
             assert!(message.contains("user name or password"), "{message}");
             assert!(!message.contains("CRET"), "{message}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_scheme_is_not_taken_for_plain_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        for url in ["SSL://127.0.0.1:1", "sll://127.0.0.1:1"] {
+            let endpoint = Endpoint::Electrum {
+                url: url.into(),
+                tls: true,
+            };
+            let refused = electrum_connect(
+                &endpoint,
+                None,
+                &empty_known_hosts(),
+                tmp.path(),
+                &Cancel::default(),
+            );
+            let message = refused.err().expect(url).to_string();
+            assert!(message.contains("unknown scheme"), "{message}");
         }
     }
 

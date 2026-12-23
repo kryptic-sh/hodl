@@ -23,6 +23,16 @@ pub enum Endpoint {
     Lws { url: String },
 }
 
+/// Whether an Electrum URL of this scheme is for TLS: `None` for a scheme hodl
+/// does not know, which must not be taken for plain text.
+pub fn electrum_url_tls(url: &str) -> Option<bool> {
+    match url.split_once("://")?.0 {
+        "ssl" | "tls" => Some(true),
+        "tcp" => Some(false),
+        _ => None,
+    }
+}
+
 /// An endpoint table as written. A derived, internally tagged [`Endpoint`]
 /// would buffer it, and an error would lose the line of the key at fault.
 #[derive(Deserialize)]
@@ -68,7 +78,17 @@ impl<'de> Visitor<'de> for EndpointVisitor {
         let raw = RawEndpoint::deserialize(MapAccessDeserializer::new(map))?;
         let url = raw.url;
         match (raw.kind, raw.tls) {
-            (EndpointKind::Electrum, Some(tls)) => Ok(Endpoint::Electrum { url, tls }),
+            (EndpointKind::Electrum, Some(tls)) => match electrum_url_tls(&url) {
+                Some(of_url) if of_url == tls => Ok(Endpoint::Electrum { url, tls }),
+                Some(_) => Err(A::Error::custom(format!(
+                    "`tls = {tls}` does not agree with the url: `ssl://` and `tls://` use TLS, \
+                     `tcp://` does not"
+                ))),
+                None => Err(A::Error::custom(
+                    "an electrum url starts with `ssl://` or `tls://` (TLS) or `tcp://` \
+                     (plain text), in lower case",
+                )),
+            },
             (EndpointKind::Electrum, None) => Err(A::Error::missing_field("tls")),
             (EndpointKind::JsonRpc, None) => Ok(Endpoint::JsonRpc { url }),
             (EndpointKind::Lws, None) => Ok(Endpoint::Lws { url }),
@@ -775,6 +795,44 @@ gap_limit = 10
     }
 
     #[test]
+    fn an_electrum_url_and_its_tls_key_must_agree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        let load = |url: &str, tls: bool| {
+            let src = format!(
+                "[[chains.bitcoin.endpoints]]\nkind = \"electrum\"\n\
+                 url = \"{url}\"\ntls = {tls}\n"
+            );
+            std::fs::write(&path, src).unwrap();
+            Config::load(&path)
+        };
+        for (url, tls) in [
+            ("ssl://h:1", true),
+            ("tls://h:1", true),
+            ("tcp://h:1", false),
+        ] {
+            assert!(load(url, tls).is_ok(), "{url} {tls}");
+        }
+        for (url, tls, why) in [
+            ("ssl://h:1", false, "does not agree"),
+            ("tls://h:1", false, "does not agree"),
+            ("tcp://h:1", true, "does not agree"),
+            ("SSL://h:1", true, "in lower case"),
+            ("sll://h:1", true, "in lower case"),
+            ("https://h:1", false, "in lower case"),
+            ("h:1", false, "in lower case"),
+        ] {
+            match load(url, tls) {
+                Err(ConfigError::Parse { line, message, .. }) => {
+                    assert_eq!(line, 1, "{url}");
+                    assert!(message.contains(why), "{url}: {message}");
+                }
+                other => panic!("{url} {tls} must be refused, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn a_proxy_that_is_not_socks5_is_refused_without_its_password() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("config.toml");
@@ -815,7 +873,7 @@ gap_limit = 10
             ChainConfig {
                 endpoints: vec![
                     Endpoint::Electrum {
-                        url: url(),
+                        url: "ssl://a:1".to_string(),
                         tls: true,
                     },
                     Endpoint::JsonRpc { url: url() },
