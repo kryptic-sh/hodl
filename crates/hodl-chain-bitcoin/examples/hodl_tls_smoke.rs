@@ -12,7 +12,7 @@
 //! code the fingerprint would be loaded from `known_hosts.toml` and passed as
 //! `Some(fp)`.
 
-use hodl_chain_bitcoin::electrum::ElectrumClient;
+use hodl_chain_bitcoin::electrum::{ElectrumClient, Pin};
 
 fn main() {
     let mut exit_code = 0;
@@ -22,8 +22,8 @@ fn main() {
     let (host, port) = ("electrum.nav.io", 50002);
     // Pass `pinned = None` → always acts as first connect (TOFU pin).
     match ElectrumClient::connect_tls(host, port, None) {
-        Ok((mut c, new_fp)) => {
-            if let Some(fp) = new_fp {
+        Ok((mut c, pin)) => {
+            if let Pin::FirstUse(fp) = pin {
                 println!("PIN  {host}:{port} -> fingerprint: {fp}");
             }
             match c.server_version("hodl", "1.4") {

@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use hodl_chain_bitcoin::electrum::{ElectrumClient, Utxo};
+use hodl_chain_bitcoin::electrum::{ElectrumClient, Pin, Utxo};
 use hodl_chain_bitcoin::{BitcoinChain, InputHint, NetworkParams as BtcNetworkParams};
 use hodl_chain_ethereum::{EthRpcClient, EthereumChain, NetworkParams as EthNetworkParams};
 use hodl_chain_monero::{LwsClient, MoneroChain, NetworkParams as XmrNetworkParams};
@@ -433,8 +433,8 @@ pub fn electrum_connect(
                 .unwrap()
                 .get(&host_port)
                 .map(str::to_owned);
-            let (client, new_fp) = ElectrumClient::connect_tls_via_socks5(host, port, p, pinned)?;
-            if let Some(fp) = new_fp {
+            let (client, pin) = ElectrumClient::connect_tls_via_socks5(host, port, p, pinned)?;
+            if let Pin::FirstUse(fp) = pin {
                 pin_first_use(known_hosts, data_root, host_port, fp)?;
             }
             client
@@ -446,8 +446,8 @@ pub fn electrum_connect(
                 .unwrap()
                 .get(&host_port)
                 .map(str::to_owned);
-            let (client, new_fp) = ElectrumClient::connect_tls(host, port, pinned)?;
-            if let Some(fp) = new_fp {
+            let (client, pin) = ElectrumClient::connect_tls(host, port, pinned)?;
+            if let Pin::FirstUse(fp) = pin {
                 pin_first_use(known_hosts, data_root, host_port, fp)?;
             }
             client

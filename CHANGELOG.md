@@ -95,6 +95,22 @@ and this project adheres to
   | Ethereum            | 10,000 gwei/gas | 0.5 ETH   |
   | BNB Smart Chain     | 1,000 gwei/gas  | 0.1 BNB   |
 
+- **Sends on Bitcoin, Litecoin, Dogecoin and Bitcoin Cash check what each coin
+  is worth.** hodl took the server's word for it, and an understated coin has
+  the difference paid as fee, past any ceiling. On Dogecoin, whose signatures do
+  not cover the value, one lie was enough. On the other chains a signature
+  covers its own coin's value only, so a server could lie about a different coin
+  in each of two attempts, as when you send again after a failure, and join the
+  signatures into one valid transaction. hodl now fetches the transaction each
+  coin comes from, checks it against the coin's txid, and refuses the send,
+  naming the server, if the value or the address differs or the transaction
+  cannot be had. An unconfirmed Litecoin coin from a transaction with a MWEB
+  part cannot be checked: the send is refused until it is confirmed. Until you
+  upgrade, send only through a server you trust, and do not retry a failed send
+  through one you do not.
+- **A server that stops answering is given up on.** hodl waited without end for
+  one that fell silent in a TLS handshake or over a reply; it now drops it after
+  30 seconds, and refuses a reply longer than 16 MiB.
 - **Breaking: an Electrum URL with an unknown scheme, or a `tls` value that
   disagrees with it, stops hodl at start.** Anything but `ssl://` and `tls://`,
   `SSL://` and typos included, connected in plain text, and `tls` was never
@@ -222,11 +238,16 @@ and this project adheres to
 
 ### Known limitations
 
-- Navio support covers the **transparent** side only: balance, history, receive
-  and send all operate on Navio's script outputs. Sending to a BLSCT (`nav1…`)
-  recipient is rejected with an explanatory error; building a confidential
-  transaction needs Bulletproofs+ range proving, set-membership proofs and BLS
-  aggregate signing, none of which are implemented.
+- **Sending NAV does not work.** navio-core names a coin being spent by the hash
+  of its output, where hodl writes a transaction id and an index, as Bitcoin
+  does. hodl refuses a NAV send before asking the server for anything. What you
+  receive at a hodl address shows in the balance and cannot be spent from hodl.
+- Navio support covers the **transparent** side only: balance, history and
+  receive operate on Navio's script outputs (sending does not work: see above).
+  Sending to a BLSCT (`nav1…`) recipient is rejected with an explanatory error;
+  building a confidential transaction needs Bulletproofs+ range proving,
+  set-membership proofs and BLS aggregate signing, none of which are
+  implemented.
 - **hodl does not yet display a BLSCT receive address.** The derivation is
   implemented and verified, but hodl can neither scan nor spend BLSCT outputs,
   and its vault stores only the stretched 64-byte BIP-39 seed — so it derives
@@ -239,11 +260,15 @@ and this project adheres to
 - Navio's transparent addresses derive at `m/84'/130'/0'`. navio-electrum uses
   coin type 0, so recovering hodl-derived NAV there needs a custom derivation
   path added. See `crates/hodl-chain-navio/README.md`.
+- **Monero shows a receive address only.** hodl reads no Monero balance or
+  history and sends none, and the accounts screen shows an error for the chain.
+  The address is on the Receive screen (`r`), and only with an `lws` endpoint
+  listed under `[chains.monero]`, though hodl asks it nothing for the address.
 - **The idle lock works only on the Accounts screen.** On the Addresses,
   Receive, Send and Settings screens an unlocked wallet stays unlocked, and on
-  the Accounts screen it does not lock while a scan runs, so a scan stuck on a
-  server that stopped answering keeps it open. Lock or quit before you leave
-  hodl unattended.
+  the Accounts screen it does not lock while a scan runs, so a scan stuck
+  connecting to a server keeps it open. Lock or quit before you leave hodl
+  unattended.
 
 ## [0.7.1] - 2026-05-06
 

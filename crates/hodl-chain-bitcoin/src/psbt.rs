@@ -184,7 +184,7 @@ impl Outpoint {
 //   nLocktime (4LE)
 //   sighash type (4LE)
 
-fn dsha256(data: &[u8]) -> [u8; 32] {
+pub(crate) fn dsha256(data: &[u8]) -> [u8; 32] {
     let first: [u8; 32] = Sha256::digest(data).into();
     Sha256::digest(first).into()
 }

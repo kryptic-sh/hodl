@@ -124,18 +124,38 @@ limitations, so a fix also removes its entry there while 0.8.0 is unreleased.
   Send and Settings screens never lock. Fix: one check for every unlocked
   screen, the ones with their own event loop included, with a test per screen.
 - The same arm resets `last_activity` while `AccountState::is_scanning`, so a
-  scan stuck on a silent server (next entry) holds the lock off for good. Fix:
-  stop counting a running scan as activity, or bound how long it counts.
+  scan that hangs while connecting (next entry) holds the lock off for good.
+  Fix: stop counting a running scan as activity, or bound how long it counts.
 
-## Electrum sockets have no timeouts (found at the 0.8.0 review, 2026-12-23)
+## Electrum connects have no timeout, and a reply no deadline (found at the 0.8.0 review, 2026-12-23)
 
-Read from the code, not run. `ElectrumClient`
-(`crates/hodl-chain-bitcoin/src/electrum.rs`) sets no read or write timeout, so
-a server that stops answering blocks its worker for good: `Cancel` is only
-checked between requests. A broadcast thread stuck while connecting to sign
-keeps its copy of the seed, past a lock too, until the process ends. Fix:
-timeouts on every socket, the SOCKS5 and TLS handshakes included, tested with a
-server that never replies.
+Read from the code, not run, in `crates/hodl-chain-bitcoin/src/electrum.rs`.
+Both leave a worker blocked, `Cancel` being checked only between requests, and a
+broadcast thread stuck while connecting to sign keeps its copy of the seed, past
+a lock too, until the process ends.
+
+- The TCP connect and the SOCKS5 handshake are not bounded. Fix: bound both,
+  tested with a peer that never replies.
+- `REPLY_TIMEOUT` bounds each read, not a handshake or a reply: a server or an
+  interceptor sending a byte just inside it holds the worker for as long as it
+  likes, the seed with it during a build. `MAX_REPLY_LEN` bounds only the
+  memory. Fix: a deadline for the whole of each, tested with a peer that
+  trickles.
+
+## Sending on Navio does not work (found at the 0.8.0 review, 2026-12-23)
+
+Read from the sources of `nav-io/navio-core`, `nav-io/electrumx` and
+`nav-io/navio-electrum`, not tried on the network. The 0.8.0 changelog lists it
+under Known limitations.
+
+- `COutPoint` in navio-core is the output's hash alone (`Outid`), with no index.
+  `build_tx_multi_source` and `sign_multi_source`
+  (`crates/hodl-chain-bitcoin/src/chain.rs`) write a txid and an index.
+- An output carrying confidential data is serialized differently too, and a
+  BLSCT transaction has a signature after its lock time, so `output_of`
+  (`crates/hodl-chain-bitcoin/src/prevtx.rs`) cannot read what a coin comes
+  from. `check_sendable` (`chain.rs`) turns every send down until both are done.
+- nav-io's electrumx reports every output's `tx_pos` as 0.
 
 ## Shift-Tab does nothing in the forms
 

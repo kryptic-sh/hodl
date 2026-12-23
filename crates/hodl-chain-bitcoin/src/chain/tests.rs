@@ -1,11 +1,14 @@
 //! Sends built against a fake Electrum server.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 
 use serde_json::{Value, json};
 
 use super::*;
+use crate::electrum::REPLY_TIMEOUT;
+use crate::psbt::{dsha256, serialize_unsigned_tx_legacy};
 
 const SEED: [u8; 64] = [7; 64];
 
@@ -15,6 +18,11 @@ const SEED: [u8; 64] = [7; 64];
 struct Server {
     coins: Vec<Value>,
     btc_per_kb: f64,
+    /// Previous transactions in hex, by the txid they are asked for under.
+    /// Each is served once, so asking twice for one fails.
+    previous: HashMap<String, String>,
+    /// Hold the connection without answering for a previous transaction.
+    silent: bool,
 }
 
 /// Write `reply` as one line, in one piece.
@@ -23,7 +31,7 @@ fn send(tcp: &mut TcpStream, reply: &Value) {
 }
 
 /// A chain connected to `server`.
-fn connect(params: NetworkParams, server: Server) -> BitcoinChain {
+fn connect(params: NetworkParams, mut server: Server) -> BitcoinChain {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -35,6 +43,18 @@ fn connect(params: NetworkParams, server: Server) -> BitcoinChain {
             let asked = request["params"][0].as_str().unwrap_or_default().to_owned();
             let mut mine = || *funded.get_or_insert_with(|| asked.clone()) == asked;
             let result = match request["method"].as_str().unwrap() {
+                "blockchain.transaction.get" if server.silent => {
+                    std::thread::sleep(REPLY_TIMEOUT * 3);
+                    return;
+                }
+                "blockchain.transaction.get" => match server.previous.remove(&asked) {
+                    Some(raw) => json!(raw),
+                    None => {
+                        let error = json!({ "message": "no such transaction" });
+                        send(&mut tcp, &json!({ "id": 1, "error": error }));
+                        continue;
+                    }
+                },
                 "blockchain.scripthash.get_balance" => {
                     json!({ "confirmed": u64::from(mine()), "unconfirmed": 0 })
                 }
@@ -81,9 +101,13 @@ fn rate(sats: u64) -> FeeRate {
 fn a_fee_rate_above_the_ceiling_is_refused_whoever_set_it() {
     let params = NetworkParams::BITCOIN_MAINNET;
     let max = params.max_sats_per_vbyte;
+    let script = own_script(&params, Purpose::Bip84);
+    let (txid, raw) = previous(&script, 100_000_000, 1);
     let server = Server {
-        coins: vec![coin(&"aa".repeat(32), 0, 100_000_000)],
+        coins: vec![coin(&txid, 0, 100_000_000)],
         btc_per_kb: 0.1,
+        previous: HashMap::from([(txid, raw)]),
+        ..Server::default()
     };
     let chain = connect(params, server);
     let quoted = chain.estimate_fee(6).unwrap();
@@ -102,9 +126,11 @@ fn a_fee_rate_above_the_ceiling_is_refused_whoever_set_it() {
 fn a_total_fee_above_the_ceiling_is_refused() {
     let params = NetworkParams::BITCOIN_MAINNET;
     let (max_rate, max) = (params.max_sats_per_vbyte, params.max_fee_sats);
-    let hash = "aa".repeat(32);
+    let script = own_script(&params, Purpose::Bip84);
+    let (txid, raw) = previous(&script, 1_000_000, 100);
     let server = Server {
-        coins: (0..100).map(|i| coin(&hash, i, 1_000_000)).collect(),
+        coins: (0..100).map(|i| coin(&txid, i, 1_000_000)).collect(),
+        previous: HashMap::from([(txid, raw)]),
         ..Server::default()
     };
     // At the highest rate, one coin's fee passes and that of eighty does not.
@@ -116,4 +142,257 @@ fn a_total_fee_above_the_ceiling_is_refused() {
     assert!(why.contains("fee of "), "{why}");
     let limit = format!("sat is above the limit of {max} sat;");
     assert!(why.contains(&limit), "{why}");
+}
+
+/// The script that pays the wallet's first address.
+fn own_script(params: &NetworkParams, purpose: Purpose) -> Vec<u8> {
+    let xprv = derive_xprv(&SEED, purpose, params, 0, 0, 0).unwrap();
+    purpose_script(purpose, &hash160(&xprv.public_key().to_bytes()))
+}
+
+/// A transaction with `outputs` outputs of `value` to `script`: its txid and
+/// its bytes in hex.
+fn previous(script: &[u8], value: u64, outputs: usize) -> (String, String) {
+    let input = TxInput {
+        outpoint: Outpoint::from_str(&"cc".repeat(32), 0).unwrap(),
+        sequence: SEQUENCE_FINAL,
+        value_sats: 0,
+        pubkey_hash: [0; 20],
+        pubkey: [2; 33],
+    };
+    let outputs: Vec<TxOutput> = (0..outputs)
+        .map(|_| TxOutput {
+            script_pubkey: script.to_vec(),
+            value_sats: value,
+        })
+        .collect();
+    let raw = serialize_unsigned_tx_legacy(&[input], &outputs, 1, 0);
+    let mut txid = dsha256(&raw);
+    txid.reverse();
+    (hex::encode(txid), hex::encode(raw))
+}
+
+/// What the previous transaction of the coin in [`refusal`] holds.
+const HELD: u64 = 500_000_000;
+
+/// Why a Dogecoin send of a coin is refused, when the server says it holds
+/// `claimed` and answers for its previous transaction with `raw`. The refusal
+/// has to name the server.
+fn refusal(txid: &str, claimed: u64, raw: Option<String>) -> String {
+    let params = NetworkParams::DOGECOIN_MAINNET;
+    let server = Server {
+        coins: vec![coin(txid, 0, claimed)],
+        previous: raw.map(|raw| (txid.to_owned(), raw)).into_iter().collect(),
+        ..Server::default()
+    };
+    let chain = connect(params, server);
+    let why = build(&chain, 100_000_000, rate(1_000))
+        .unwrap_err()
+        .to_string();
+    let named = format!("server {}: ", chain.electrum.borrow().server());
+    assert!(named.starts_with("server 127.0.0.1:"), "{named}");
+    assert!(why.contains(&named), "{why}");
+    why
+}
+
+#[test]
+fn a_coin_said_to_hold_more_or_less_than_it_does_is_refused() {
+    let script = own_script(&NetworkParams::DOGECOIN_MAINNET, Purpose::Bip44);
+    let (txid, raw) = previous(&script, HELD, 1);
+    for claimed in [HELD - 300_000_000, HELD + 400_000_000] {
+        let why = refusal(&txid, claimed, Some(raw.clone()));
+        let said = format!("said it holds {claimed} sat, and it holds {HELD}");
+        assert!(why.contains(&said), "{why}");
+    }
+}
+
+#[test]
+fn a_coin_whose_previous_transaction_does_not_bear_it_out_is_refused() {
+    let params = NetworkParams::DOGECOIN_MAINNET;
+    let script = own_script(&params, Purpose::Bip44);
+    let (txid, _) = previous(&script, HELD, 1);
+    // Another transaction, which gives the coin the value the server claims.
+    let (_, other) = previous(&script, HELD / 2, 1);
+    let why = refusal(&txid, HELD / 2, Some(other));
+    assert!(why.contains("another transaction"), "{why}");
+
+    for garbage in ["zz", "00112233"] {
+        let why = refusal(&txid, HELD, Some(garbage.into()));
+        assert!(why.contains("its previous transaction"), "{why}");
+    }
+
+    let why = refusal(&txid, HELD, None);
+    assert!(why.contains("no such transaction"), "{why}");
+
+    let (elsewhere, raw) = previous(&p2pkh_script(&[9; 20]), HELD, 1);
+    let why = refusal(&elsewhere, HELD, Some(raw));
+    assert!(why.contains("not paid to this wallet"), "{why}");
+}
+
+#[test]
+fn a_coin_borne_out_by_its_previous_transaction_is_spent_on_each_legacy_chain() {
+    for (params, purpose) in [
+        (NetworkParams::DOGECOIN_MAINNET, Purpose::Bip44),
+        (NetworkParams::BITCOIN_MAINNET, Purpose::Bip44),
+        (NetworkParams::BITCOIN_TESTNET, Purpose::Bip44),
+        (NetworkParams::LITECOIN_MAINNET, Purpose::Bip44),
+    ] {
+        // Large enough that its count of outputs takes the longer form.
+        const OUTPUTS: u32 = 3_000;
+        let (txid, raw) = previous(&own_script(&params, purpose), HELD, OUTPUTS as usize);
+        let server = Server {
+            coins: vec![coin(&txid, OUTPUTS - 1, HELD)],
+            previous: HashMap::from([(txid.clone(), raw)]),
+            ..Server::default()
+        };
+        let chain_id = params.chain_id;
+        let chain = connect(params, server).with_purpose(purpose);
+        let built = build(&chain, 100_000_000, rate(10));
+        let (coins, change) = built.unwrap_or_else(|e| panic!("{chain_id:?}: {e}"));
+        assert_eq!(coins.len(), 1);
+        assert_eq!(change, HELD - 100_000_000 - 10 * estimate_vsize(1, 2));
+    }
+}
+
+/// The same transaction carrying a witness, as one of hodl's own segwit sends
+/// does: the txid does not change.
+fn witnessed(raw: &str) -> String {
+    let raw = hex::decode(raw).unwrap();
+    let (version, rest) = raw.split_at(4);
+    let (body, locktime) = rest.split_at(rest.len() - 4);
+    // One input, and so one stack: a signature and a key.
+    let stack = [&[2, 71][..], &[1; 71], &[33], &[2; 33]].concat();
+    hex::encode([version, &[0, 1], body, &stack, locktime].concat())
+}
+
+#[test]
+fn a_lie_about_one_coin_of_two_is_refused_where_signatures_cover_values() {
+    for params in [
+        NetworkParams::BITCOIN_MAINNET,
+        NetworkParams::BITCOIN_CASH_MAINNET,
+    ] {
+        let chain_id = params.chain_id;
+        let purpose = BitcoinChain::default_send_purpose(chain_id);
+        let script = own_script(&params, purpose);
+        let as_sent = |raw: String| match purpose {
+            Purpose::Bip84 => witnessed(&raw),
+            _ => raw,
+        };
+        let (first, first_raw) = previous(&script, HELD, 1);
+        let (second, second_raw) = previous(&script, HELD / 2, 1);
+        let serve = |claimed| Server {
+            coins: vec![coin(&first, 0, HELD), coin(&second, 0, claimed)],
+            previous: HashMap::from([
+                (first.clone(), as_sent(first_raw.clone())),
+                (second.clone(), as_sent(second_raw.clone())),
+            ]),
+            ..Server::default()
+        };
+        let amount = HELD + HELD / 4;
+
+        let chain = connect(params.clone(), serve(HELD / 2));
+        let built = build(&chain, amount, rate(10));
+        let (coins, _) = built.unwrap_or_else(|e| panic!("{chain_id:?}: {e}"));
+        assert_eq!(coins.len(), 2);
+
+        let chain = connect(params.clone(), serve(HELD / 2 - 1_000_000));
+        let why = build(&chain, amount, rate(10)).unwrap_err().to_string();
+        assert!(why.contains(&format!("coin {second}:0: ")), "{why}");
+        assert!(why.contains(&format!("and it holds {}", HELD / 2)), "{why}");
+
+        // Two coins of one transaction, which is served once.
+        let (txid, raw) = previous(&script, HELD, 2);
+        let server = Server {
+            coins: vec![coin(&txid, 0, HELD), coin(&txid, 1, HELD)],
+            previous: HashMap::from([(txid.clone(), as_sent(raw))]),
+            ..Server::default()
+        };
+        let built = build(&connect(params, server), amount, rate(10));
+        let (coins, _) = built.unwrap_or_else(|e| panic!("{chain_id:?}: {e}"));
+        assert_eq!(coins.len(), 2);
+    }
+}
+
+#[test]
+fn signing_one_address_checks_its_coins() {
+    let params = NetworkParams::BITCOIN_MAINNET;
+    let script = own_script(&params, Purpose::Bip84);
+    let (txid, raw) = previous(&script, HELD, 1);
+    let server = Server {
+        previous: HashMap::from([(txid.clone(), raw)]),
+        ..Server::default()
+    };
+    let to = derive_address(&SEED, Purpose::Bip84, &params, 0, 0, 5).unwrap();
+    let send = SendParams {
+        from: Address::new(String::new(), ChainId::Bitcoin),
+        to: Address::new(to, ChainId::Bitcoin),
+        amount: Amount::from_atoms(1_000, ChainId::Bitcoin),
+        fee: rate(10),
+    };
+    let chain = connect(params, server);
+    let understated = Utxo {
+        tx_hash: txid,
+        tx_pos: 0,
+        height: 1,
+        value: HELD / 2,
+    };
+    let signed = chain.sign_with_keys(&SEED, 0, 0, 0, &[understated], &send, &[]);
+    let why = signed.unwrap_err().to_string();
+    assert!(why.contains(&format!("and it holds {HELD}")), "{why}");
+}
+
+#[test]
+fn a_server_that_goes_silent_over_a_previous_transaction_is_named() {
+    let params = NetworkParams::DOGECOIN_MAINNET;
+    let server = Server {
+        coins: vec![coin(&"aa".repeat(32), 0, HELD)],
+        silent: true,
+        ..Server::default()
+    };
+    let chain = connect(params, server);
+    let why = build(&chain, 100_000_000, rate(1_000))
+        .unwrap_err()
+        .to_string();
+    let named = format!("server {}: ", chain.electrum.borrow().server());
+    assert!(why.contains(&named), "{why}");
+    assert!(why.contains("no reply within"), "{why}");
+    let advice = "try again, or list another server for Dogecoin in config.toml";
+    assert!(why.contains(advice), "{why}");
+}
+
+/// Navio names a spent coin by the hash of its output, with no index after it.
+#[test]
+fn a_navio_send_is_refused_before_any_request() {
+    // Nothing to read, so that a request would fail with another message.
+    let unused = Box::new(std::io::Cursor::new(Vec::new()));
+    let chain = BitcoinChain::new(
+        NetworkParams::NAVIO_MAINNET,
+        ElectrumClient::from_transport(unused),
+    );
+    let why = build(&chain, 100_000_000, rate(10))
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("sending NAV does not work yet"), "{why}");
+}
+
+#[test]
+fn an_unconfirmed_litecoin_coin_with_a_mweb_part_is_to_be_waited_for() {
+    let params = NetworkParams::LITECOIN_MAINNET;
+    let (txid, raw) = previous(&own_script(&params, Purpose::Bip84), HELD, 1);
+    let raw = hex::decode(raw).unwrap();
+    let (version, rest) = raw.split_at(4);
+    let (body, locktime) = rest.split_at(rest.len() - 4);
+    // The flag after the version, and a part that is there before the end.
+    let raw = [version, &[0, 8], body, &[1, 0xee], locktime].concat();
+    let unconfirmed = json!({ "tx_hash": txid, "tx_pos": 0, "height": 0, "value": HELD });
+    let server = Server {
+        coins: vec![unconfirmed],
+        previous: HashMap::from([(txid, hex::encode(raw))]),
+        ..Server::default()
+    };
+    let why = build(&connect(params, server), 100_000_000, rate(10))
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("wait until it is confirmed"), "{why}");
+    assert!(!why.contains("another server"), "{why}");
 }

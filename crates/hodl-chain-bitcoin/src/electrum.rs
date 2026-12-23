@@ -1,6 +1,7 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use hodl_core::Cancel;
 use hodl_core::error::{Error, Result, server_text};
@@ -9,8 +10,31 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+/// How long a server may stay silent, in a handshake or over a reply. Tests
+/// that wait it out have no reason to wait as long.
+pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+
+/// The longest reply read, far above what any request made here is answered
+/// with, so that a server cannot have hodl hold an endless one.
+const MAX_REPLY_LEN: u64 = 16 * 1024 * 1024;
+
+/// Whether [`REPLY_TIMEOUT`] ended the read or write that gave `e`. Which of
+/// the two kinds says so depends on the OS.
+fn timed_out(e: &std::io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+}
+
+/// Said of a server that stayed silent for [`REPLY_TIMEOUT`].
+fn no_reply() -> String {
+    format!("no reply within {} s", REPLY_TIMEOUT.as_secs())
+}
+
 /// Why a handshake failed, and what to do where rustls' words do not say.
 fn handshake_failure(e: &std::io::Error) -> String {
+    if timed_out(e) {
+        let why = no_reply();
+        return format!("{why}; try again, or list another server in config.toml");
+    }
     match e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
         Some(rustls::Error::InvalidCertificate(rustls::CertificateError::BadSignature)) => format!(
             "{e}: the server did not show that it holds the key of its certificate. Someone may \
@@ -19,6 +43,22 @@ fn handshake_failure(e: &std::io::Error) -> String {
         ),
         _ => e.to_string(),
     }
+}
+
+/// What a handshake showed of the server's certificate.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Pin {
+    /// It is the pinned one.
+    Matched,
+    /// Nothing was pinned: this fingerprint is now to be.
+    FirstUse(String),
+}
+
+/// Give up on reads and writes of `tcp` after [`REPLY_TIMEOUT`].
+fn bounded(tcp: TcpStream) -> Result<TcpStream> {
+    tcp.set_read_timeout(Some(REPLY_TIMEOUT))?;
+    tcp.set_write_timeout(Some(REPLY_TIMEOUT))?;
+    Ok(tcp)
 }
 
 /// A type that supports both reading and writing.
@@ -33,6 +73,8 @@ pub struct ElectrumClient {
     reader: BufReader<Box<dyn ReadWrite>>,
     id: u64,
     cancel: Cancel,
+    /// `host:port`, for messages that lay something at a server's door.
+    server: String,
 }
 
 impl ElectrumClient {
@@ -43,7 +85,18 @@ impl ElectrumClient {
             reader: BufReader::new(transport),
             id: 0,
             cancel: Cancel::default(),
+            server: "(unnamed)".into(),
         }
+    }
+
+    /// The `host:port` this client was connected to.
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
+    fn connected_to(mut self, host: &str, port: u16) -> Self {
+        self.server = format!("{host}:{port}");
+        self
     }
 
     /// Send no request once `cancel` is cancelled.
@@ -56,7 +109,7 @@ impl ElectrumClient {
     pub fn connect_tcp(host: &str, port: u16) -> Result<Self> {
         let stream = TcpStream::connect((host, port))
             .map_err(|e| Error::Network(format!("TCP connect {host}:{port}: {e}")))?;
-        Ok(Self::from_transport(Box::new(stream)))
+        Ok(Self::from_transport(Box::new(bounded(stream)?)).connected_to(host, port))
     }
 
     /// Open a plain TCP connection through a SOCKS5 proxy.
@@ -66,7 +119,8 @@ impl ElectrumClient {
         let (proxy_host, proxy_port) = parse_socks5_url(proxy_url)?;
         let stream = socks::Socks5Stream::connect((proxy_host.as_str(), proxy_port), (host, port))
             .map_err(|e| Error::Network(format!("SOCKS5 connect {host}:{port}: {e}")))?;
-        Ok(Self::from_transport(Box::new(stream.into_inner())))
+        let stream = bounded(stream.into_inner())?;
+        Ok(Self::from_transport(Box::new(stream)).connected_to(host, port))
     }
 
     /// Open a TLS connection through a SOCKS5 proxy with TOFU cert pinning.
@@ -74,15 +128,15 @@ impl ElectrumClient {
     /// SOCKS5 dials the tunnel, then rustls performs the TLS handshake over it.
     /// `proxy_url` — `socks5://host:port`.
     ///
-    /// Returns `(client, Some(fingerprint))` when a new fingerprint was pinned
-    /// (caller must persist it); `(client, None)` when an existing pin matched.
-    /// Returns `Err(Error::TofuMismatch { … })` on a fingerprint mismatch.
+    /// Returns [`Pin::FirstUse`] when nothing was pinned (the caller must
+    /// persist the fingerprint), [`Pin::Matched`] when the pin matched, and
+    /// `Err(Error::TofuMismatch { … })` when it did not.
     pub fn connect_tls_via_socks5(
         host: &str,
         port: u16,
         proxy_url: &str,
         pinned: Option<String>,
-    ) -> Result<(Self, Option<String>)> {
+    ) -> Result<(Self, Pin)> {
         let (proxy_host, proxy_port) = parse_socks5_url(proxy_url)?;
         let stream = socks::Socks5Stream::connect((proxy_host.as_str(), proxy_port), (host, port))
             .map_err(|e| Error::Network(format!("SOCKS5 connect {host}:{port}: {e}")))?;
@@ -92,16 +146,12 @@ impl ElectrumClient {
     /// Open a TLS connection with TOFU cert pinning.
     ///
     /// `pinned` — the previously-saved SHA-256 fingerprint for this `host:port`,
-    /// if any (pass `None` on first connect). On first connect the verifier pins
-    /// the server's leaf cert fingerprint and returns it as `Some(fp)` so the
-    /// caller can persist it. On subsequent connects with a matching fingerprint
-    /// returns `(client, None)`. On mismatch returns
+    /// if any (pass `None` on first connect). On first connect the verifier
+    /// accepts the server's leaf cert and returns [`Pin::FirstUse`] with its
+    /// fingerprint, so the caller can persist it. On subsequent connects with a
+    /// matching fingerprint returns [`Pin::Matched`]. On mismatch returns
     /// `Err(Error::TofuMismatch { … })`.
-    pub fn connect_tls(
-        host: &str,
-        port: u16,
-        pinned: Option<String>,
-    ) -> Result<(Self, Option<String>)> {
+    pub fn connect_tls(host: &str, port: u16, pinned: Option<String>) -> Result<(Self, Pin)> {
         let tcp = TcpStream::connect((host, port))
             .map_err(|e| Error::Network(format!("TCP connect {host}:{port}: {e}")))?;
         Self::handshake_tls(tcp, host, port, pinned)
@@ -113,7 +163,7 @@ impl ElectrumClient {
         host: &str,
         port: u16,
         pinned: Option<String>,
-    ) -> Result<(Self, Option<String>)> {
+    ) -> Result<(Self, Pin)> {
         use rustls::ClientConnection;
         use rustls::pki_types::ServerName;
 
@@ -124,7 +174,7 @@ impl ElectrumClient {
             .map_err(|e| Error::Network(format!("invalid TLS server name {host}: {e}")))?;
         let conn = ClientConnection::new(config, server_name)
             .map_err(|e| Error::Network(format!("TLS error for {host_port}: {e}")))?;
-        let mut tls = rustls::StreamOwned::new(conn, tcp);
+        let mut tls = rustls::StreamOwned::new(conn, bounded(tcp)?);
         // rustls is lazy: the handshake (and our verify_server_cert) only
         // runs when there's actual I/O. Force it now so `presented` is
         // populated before we return. flush on a fresh connection drives
@@ -144,8 +194,23 @@ impl ElectrumClient {
                 )),
             });
         }
-        let new_fp = presented.filter(|_| pinned.is_none());
-        Ok((Self::from_transport(Box::new(tls)), new_fp))
+        // A read that times out after some bytes have come ends the flush
+        // without an error, the handshake unfinished and nothing verified.
+        if tls.conn.is_handshaking() {
+            let why = handshake_failure(&ErrorKind::TimedOut.into());
+            return Err(Error::Network(format!("TLS error for {host_port}: {why}")));
+        }
+        let pin = match (pinned, presented) {
+            (None, Some(presented)) => Pin::FirstUse(presented),
+            (Some(pinned), Some(presented)) if pinned == presented => Pin::Matched,
+            _ => {
+                return Err(Error::Network(format!(
+                    "TLS error for {host_port}: no certificate was checked"
+                )));
+            }
+        };
+        let client = Self::from_transport(Box::new(tls)).connected_to(host, port);
+        Ok((client, pin))
     }
 
     fn next_id(&mut self) -> u64 {
@@ -170,9 +235,21 @@ impl ElectrumClient {
             .map_err(|e| Error::Network(format!("send: {e}")))?;
 
         let mut resp_line = String::new();
-        self.reader
+        let read = (&mut self.reader)
+            .take(MAX_REPLY_LEN)
             .read_line(&mut resp_line)
-            .map_err(|e| Error::Network(format!("recv: {e}")))?;
+            .map_err(|e| {
+                if timed_out(&e) {
+                    Error::Network(no_reply())
+                } else {
+                    Error::Network(format!("recv: {e}"))
+                }
+            })?;
+        if read as u64 == MAX_REPLY_LEN && !resp_line.ends_with('\n') {
+            return Err(Error::Network(format!(
+                "recv: a reply longer than {MAX_REPLY_LEN} bytes"
+            )));
+        }
         let resp: Value = serde_json::from_str(&resp_line)
             .map_err(|e| Error::Network(format!("JSON decode: {e}")))?;
 
@@ -452,12 +529,13 @@ mod test_server;
 
 #[cfg(test)]
 mod tests {
-    use super::test_server::serve;
+    use super::test_server::{serve, server_config};
     use super::*;
-    use rustls::SupportedProtocolVersion;
     use rustls::pki_types::CertificateDer;
     use rustls::pki_types::pem::PemObject;
+    use rustls::{ServerConnection, SupportedProtocolVersion};
     use std::io::Cursor;
+    use std::net::TcpListener;
 
     // Keys and certificates of the test server, made for these tests alone.
     const CERT_V3: &[u8] = include_bytes!("../testdata/test-only-a-v3.cert.pem");
@@ -488,11 +566,11 @@ mod tests {
         for version in VERSIONS {
             let fp = fingerprint(CERT_V3);
             let port = serve(CERT_V3, KEY_OF_CERT, version);
-            let (_, new) = ElectrumClient::connect_tls("127.0.0.1", port, None).unwrap();
-            assert_eq!(new, Some(fp.clone()));
+            let (_, pin) = ElectrumClient::connect_tls("127.0.0.1", port, None).unwrap();
+            assert_eq!(pin, Pin::FirstUse(fp.clone()));
             let port = serve(CERT_V3, KEY_OF_CERT, version);
-            let (_, new) = ElectrumClient::connect_tls("127.0.0.1", port, Some(fp)).unwrap();
-            assert_eq!(new, None);
+            let (_, pin) = ElectrumClient::connect_tls("127.0.0.1", port, Some(fp)).unwrap();
+            assert_eq!(pin, Pin::Matched);
         }
     }
 
@@ -535,6 +613,62 @@ mod tests {
                 assert!(why.contains("X.509 v1, reissue as v3"), "{why}");
             }
         }
+    }
+
+    /// A server that takes the ClientHello, answers with the first record of
+    /// its reply if `answers` says so, and then says nothing.
+    fn stalling(answers: bool, version: &'static SupportedProtocolVersion) -> u16 {
+        let config = Arc::new(server_config(CERT_V3, KEY_OF_CERT, version));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().unwrap();
+            let mut conn = ServerConnection::new(config).unwrap();
+            if answers {
+                while !conn.wants_write() {
+                    conn.read_tls(&mut tcp).unwrap();
+                    conn.process_new_packets().unwrap();
+                }
+                let mut flight = Vec::new();
+                conn.write_tls(&mut flight).unwrap();
+                // One record, after its header of 5 bytes. In TLS 1.3 it holds
+                // the ServerHello alone; in TLS 1.2 the whole first flight, so
+                // the client stalls with the certificate already checked.
+                let length = usize::from(u16::from_be_bytes([flight[3], flight[4]]));
+                tcp.write_all(&flight[..5 + length]).unwrap();
+            }
+            std::thread::sleep(REPLY_TIMEOUT * 3);
+        });
+        port
+    }
+
+    #[test]
+    fn a_handshake_that_stalls_partway_is_not_taken_for_a_match() {
+        for version in VERSIONS {
+            for pinned in [None, Some(fingerprint(CERT_V3))] {
+                let port = stalling(true, version);
+                let connected = ElectrumClient::connect_tls("127.0.0.1", port, pinned);
+                let why = connected.err().expect("refused").to_string();
+                assert!(why.contains("no reply within"), "{version:?}: {why}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_silent_handshake_says_what_to_do() {
+        let port = stalling(false, &rustls::version::TLS13);
+        let connected = ElectrumClient::connect_tls("127.0.0.1", port, None);
+        let why = connected.err().expect("refused").to_string();
+        assert!(why.contains("no reply within"), "{why}");
+        assert!(why.contains("list another server"), "{why}");
+    }
+
+    #[test]
+    fn a_reply_longer_than_the_limit_is_refused() {
+        let endless = "a".repeat(usize::try_from(MAX_REPLY_LEN).unwrap() + 1);
+        let mut client = ElectrumClient::from_transport(Box::new(MockTransport::new(&endless)));
+        let why = client.estimate_fee(6).unwrap_err().to_string();
+        assert!(why.contains("a reply longer than"), "{why}");
     }
 
     /// Fake transport: pre-load response bytes, capture writes in a Vec.

@@ -38,7 +38,7 @@ use hjkl_form::{
     Validator,
 };
 use hjkl_picker::{PickerAction, PickerEvent, PickerLogic};
-use hodl_chain_bitcoin::NetworkParams as BtcNetworkParams;
+use hodl_chain_bitcoin::{NetworkParams as BtcNetworkParams, check_sendable};
 use hodl_config::{AddressBook, Config, ConfigError, Contact, KnownHosts};
 use hodl_core::{Address, Amount, Cancel, CancelOnDrop, ChainId, FeeRate};
 use ratatui::Terminal;
@@ -783,6 +783,11 @@ fn try_build_once(
     data_root: &std::path::Path,
     cancel: &Cancel,
 ) -> SendAttempt<BroadcastPayload> {
+    // Before connecting, so that no server is asked about a send that cannot be.
+    if let Err(e) = check_sendable(chain) {
+        return send_classify(chain, "build", e);
+    }
+
     let active = match ActiveChain::from_chain_id(chain, config, known_hosts, data_root, cancel) {
         Ok(a) => a,
         Err(e) => return send_classify(chain, "connect", e),
@@ -1784,6 +1789,49 @@ mod tests {
         state.open_book_picker();
         assert!(state.book_picker.is_none());
         assert!(shown(&state), "on opening the picker");
+    }
+
+    #[test]
+    fn a_navio_send_is_refused_before_any_server_is_asked() {
+        let chain = ChainId::Navio;
+        let mut config = Config::default();
+        // Nothing listens here, so that a connect would fail in other words.
+        let endpoint = hodl_config::Endpoint::Electrum {
+            url: "tcp://127.0.0.1:1".into(),
+            tls: false,
+        };
+        config.chains.insert(
+            chain,
+            hodl_config::ChainConfig {
+                endpoints: vec![endpoint],
+                ..Default::default()
+            },
+        );
+        let send_params = hodl_core::SendParams {
+            from: Address::new(String::new(), chain),
+            to: Address::new(String::new(), chain),
+            amount: Amount::from_atoms(1, chain),
+            fee: FeeRate::SatsPerVbyte { sats: 1, chain },
+        };
+        let data_root = tempfile::tempdir().unwrap();
+        let attempt = try_build_once(
+            chain,
+            &config,
+            &[7; 64],
+            0,
+            send_params,
+            6,
+            None,
+            false,
+            1,
+            &Arc::new(Mutex::new(KnownHosts::default())),
+            data_root.path(),
+            &Cancel::default(),
+        );
+        let SendAttempt::Fatal(why) = attempt else {
+            panic!("not refused");
+        };
+        assert!(why.contains("sending NAV does not work yet"), "{why}");
     }
 
     #[test]

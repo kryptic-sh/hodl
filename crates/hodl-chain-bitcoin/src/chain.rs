@@ -1,4 +1,6 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +13,7 @@ use hodl_core::{
 use crate::derive::{Purpose, derive_address, derive_xprv};
 use crate::electrum::{ElectrumClient, Utxo, p2pkh_scripthash, p2sh_scripthash, p2wpkh_scripthash};
 use crate::network::NetworkParams;
+use crate::prevtx::{UNREADABLE, output_of};
 use crate::psbt::{
     Outpoint, TxInput, TxOutput, build_psbt, decode_p2wpkh_address, estimate_vsize, hash160,
     p2pkh_script, p2sh_p2wpkh_redeem_script, p2sh_script, p2wpkh_script, select_coins, sign_inputs,
@@ -321,6 +324,7 @@ impl BitcoinChain {
         index: u32,
         params: &SendParams,
     ) -> Result<(UnsignedTx, Vec<PrivateKeyBytes>)> {
+        check_sendable(self.params.chain_id)?;
         // One input, a recipient and change, until coins are selected.
         let fee_sats = checked_fee(&self.params, params.fee, 1, 2)?;
 
@@ -337,6 +341,12 @@ impl BitcoinChain {
         let (selected_utxos, change_sats) =
             select_coins(self.utxos_for(&params.from)?, amount_sats, fee_sats)?;
         let n_out = if change_sats > 0 { 2 } else { 1 };
+        let source = InputHint {
+            account,
+            change: change_branch,
+            index,
+        };
+        self.check_coins(seed, &selected_utxos, &vec![source; selected_utxos.len()])?;
 
         // Source key + pubkey.
         let xprv = derive_xprv(
@@ -411,7 +421,9 @@ impl BitcoinChain {
     /// index 0 is a privacy tradeoff; fresh-index change is future work.
     ///
     /// Returns `(selected_utxos, hints, change_sats)` — pass all three into
-    /// `sign_multi_source` to avoid duplicate computation.
+    /// `sign_multi_source` to avoid duplicate computation. The selected coins
+    /// are checked against their previous transactions here:
+    /// `sign_multi_source` takes them as checked.
     pub fn build_tx_multi_source(
         &self,
         seed: &[u8; 64],
@@ -433,6 +445,8 @@ impl BitcoinChain {
         gap_limit: u32,
     ) -> Result<(Vec<Utxo>, Vec<InputHint>, u64)> {
         use crate::scan::gap_scan;
+
+        check_sendable(self.params.chain_id)?;
 
         // Collect all funded external-chain addresses (change=0).
         let funded = gap_scan(self, seed, account, 0, gap_limit)?;
@@ -489,6 +503,11 @@ impl BitcoinChain {
                 .ok_or_else(|| Error::Chain("selected UTXO lost hint".into()))?;
             selected_hints.push(hint);
         }
+
+        // Here rather than at signing, so that a refusal is reported before
+        // anything could have been sent. The txid each coin is named by holds
+        // its value from here on.
+        self.check_coins(seed, &selected_utxos, &selected_hints)?;
 
         Ok((selected_utxos, selected_hints, change_sats))
     }
@@ -587,11 +606,18 @@ impl BitcoinChain {
         params: &SendParams,
         keys: &[PrivateKeyBytes],
     ) -> Result<SignedTx> {
+        check_sendable(self.params.chain_id)?;
         let n_out = if utxos.len() == 1 { 1 } else { 2 };
         let fee_sats = checked_fee(&self.params, params.fee, utxos.len(), n_out)?;
 
         let amount_sats = params.amount.atoms() as u64;
         let (selected_utxos, change_sats) = select_coins(utxos.to_vec(), amount_sats, fee_sats)?;
+        let source = InputHint {
+            account,
+            change: change_branch,
+            index,
+        };
+        self.check_coins(seed, &selected_utxos, &vec![source; selected_utxos.len()])?;
 
         let xprv = derive_xprv(
             seed,
@@ -641,6 +667,85 @@ impl BitcoinChain {
             chain: self.params.chain_id,
             raw: signed_bytes,
         })
+    }
+
+    /// Hold each coin to the transaction it comes from, before it is signed
+    /// for. Its value is otherwise the server's word, and one understated is
+    /// paid as fee, unseen by the ceilings. A signature that covers the value
+    /// is no defence: each covers its own coin's alone, so signatures from two
+    /// attempts, lied to about different coins, make one valid transaction.
+    fn check_coins(&self, seed: &[u8; 64], coins: &[Utxo], hints: &[InputHint]) -> Result<()> {
+        let server = self.electrum.borrow().server().to_owned();
+        let chain = self.params.chain_id.display_name();
+        let elsewhere = format!("list another server for {chain} in config.toml");
+        let mut fetched: HashMap<&str, Vec<u8>> = HashMap::new();
+        for (coin, hint) in coins.iter().zip(hints) {
+            let outpoint = Outpoint::from_str(&coin.tx_hash, coin.tx_pos).map_err(|_| {
+                Error::Chain(format!(
+                    "server {server}: a coin's txid is not a hash; not sending: {elsewhere}"
+                ))
+            })?;
+            let xprv = derive_xprv(
+                seed,
+                self.purpose,
+                &self.params,
+                hint.account,
+                hint.change,
+                hint.index,
+            )?;
+            let pubkey: [u8; 33] = xprv.public_key().to_bytes();
+            let ours = purpose_script(self.purpose, &hash160(&pubkey));
+            let not_sent = |why: &str, advice: &str| {
+                Error::Chain(format!(
+                    "server {server}: coin {}:{}: {why}; not sending: {advice}",
+                    coin.tx_hash, coin.tx_pos
+                ))
+            };
+            let refused = |why: &str| not_sent(why, &elsewhere);
+
+            let raw = match fetched.entry(&coin.tx_hash) {
+                Entry::Occupied(held) => held.into_mut(),
+                Entry::Vacant(slot) => {
+                    let answer = self.electrum.borrow_mut().transaction_get(&coin.tx_hash);
+                    let hex_form = answer.map_err(|e| match e {
+                        // Still retried, against whichever server comes next.
+                        Error::Network(why) => Error::Network(format!(
+                            "server {server}: previous transaction {}: {why}; try again, \
+                             or {elsewhere}",
+                            coin.tx_hash
+                        )),
+                        other => other,
+                    })?;
+                    let raw = hex::decode(hex_form)
+                        .map_err(|_| refused("its previous transaction is not hex"))?;
+                    slot.insert(raw)
+                }
+            };
+            let (value, script) = output_of(raw, &outpoint).map_err(|why| {
+                // A transaction with a MWEB part is laid out so that hodl can
+                // read it only once it is in a block.
+                if why == UNREADABLE
+                    && self.params.chain_id == ChainId::Litecoin
+                    && coin.height <= 0
+                {
+                    let why = "its previous transaction cannot be read, as an unconfirmed one \
+                               with a MWEB part cannot";
+                    not_sent(why, "wait until it is confirmed")
+                } else {
+                    refused(why)
+                }
+            })?;
+            if value != coin.value {
+                return Err(refused(&format!(
+                    "the server said it holds {} sat, and it holds {value}",
+                    coin.value
+                )));
+            }
+            if script != ours {
+                return Err(refused("it is not paid to this wallet's address"));
+            }
+        }
+        Ok(())
     }
 
     /// Walk both receive (change=0) and change (change=1) chains, deriving
@@ -851,6 +956,18 @@ impl Chain for BitcoinChain {
         let key_bytes: [u8; 32] = xprv.private_key().to_bytes().into();
         Ok(PrivateKeyBytes(key_bytes))
     }
+}
+
+/// Refuse a chain that hodl cannot send on. Navio names a spent coin by the
+/// hash of its output, with no index, so a transaction built as for Bitcoin
+/// cannot be valid there.
+pub fn check_sendable(chain: ChainId) -> Result<()> {
+    if chain == ChainId::Navio {
+        return Err(Error::Chain(
+            "sending NAV does not work yet; not sending".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The fee in satoshis of a transaction of `inputs` and `outputs` at `rate`,
@@ -1373,7 +1490,7 @@ mod chain_tests {
 
         // Pass `pinned = None` → TOFU first-connect; we don't need to persist
         // the fingerprint in this integration test.
-        let (electrum, _new_fp) =
+        let (electrum, _pin) =
             ElectrumClient::connect_tls("electrum.blockstream.info", 50002, None).unwrap();
         let chain = BitcoinChain::new(NetworkParams::BITCOIN_MAINNET, electrum);
 
