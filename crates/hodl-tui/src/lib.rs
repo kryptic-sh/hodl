@@ -21,6 +21,7 @@ pub mod onboarding;
 pub mod receive;
 pub mod retry;
 pub mod scan_cache;
+mod secret_form;
 pub mod send;
 pub mod settings;
 pub mod splash;

@@ -106,6 +106,12 @@ and this project adheres to
   vault, byte for byte. Any other is kept and named on the lock screen and in
   `hodl.log`: it may be a vault you have nowhere else, so check that before you
   delete it.
+- Create and Restore show a `*` for each character of the vault password, its
+  confirmation, the BIP-39 passphrase and the recovery words being typed, which
+  were shown as typed. `F2` shows the field you are in and hides it again;
+  leaving the field and the idle time hide it too.
+- Create asks for the BIP-39 passphrase twice: mistyped once, it made a wallet
+  that your words and the passphrase you meant do not restore.
 - The lock screen forgets a half-typed password after the idle time. It said it
   had locked and left the password in the field.
 - Create and Restore hide the mnemonic after the idle time, until a key is

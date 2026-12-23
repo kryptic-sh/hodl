@@ -3,7 +3,8 @@
 //! Both flows are `hjkl_form::Form` dialogs. After a successful Create
 //! submit the mnemonic is shown on a confirmation pane ("write this down");
 //! pressing Enter there gates the final vault persist. All sensitive field
-//! text is zeroized on submit regardless of outcome.
+//! text is zeroized on submit regardless of outcome. Every text field holds a
+//! secret and is drawn masked, until a key shows the one being filled.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -11,7 +12,6 @@ use std::time::Duration;
 use crate::keys;
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use hjkl_editor_tui::form::{FormPalette, draw_form};
 #[cfg(feature = "keyring")]
 use hjkl_form::CheckboxField;
 use hjkl_form::{
@@ -34,6 +34,7 @@ use hodl_wallet::{WalletMeta, keyring as wallet_keyring};
 use crate::events;
 use crate::help::{HelpAction, HelpOverlay};
 use crate::idle::IdleTimer;
+use crate::secret_form::{self, REVEAL_KEY, REVEAL_KEY_NAME, Scroll};
 
 /// Result of onboarding — either a ready wallet or a user quit.
 #[derive(Debug)]
@@ -53,8 +54,9 @@ pub enum OnboardingMode {
 // ── Field indices for Create form ──────────────────────────────────────────
 
 const CREATE_PASSPHRASE: usize = 1;
-const CREATE_PASSWORD: usize = 2;
-const CREATE_CONFIRM: usize = 3;
+const CREATE_PASSPHRASE_CONFIRM: usize = 2;
+const CREATE_PASSWORD: usize = 3;
+const CREATE_CONFIRM: usize = 4;
 
 // ── Field indices for Restore form ─────────────────────────────────────────
 
@@ -99,6 +101,12 @@ fn make_create_form() -> Form {
         )))
         .with_field(Field::SingleLineText(TextFieldEditor::with_meta(
             FieldMeta::new("BIP-39 passphrase (optional)"),
+            1,
+        )))
+        // A passphrase mistyped here would make a wallet that the written-down
+        // words and the intended passphrase do not restore.
+        .with_field(Field::SingleLineText(TextFieldEditor::with_meta(
+            FieldMeta::new("confirm BIP-39 passphrase"),
             1,
         )))
         .with_field(Field::SingleLineText(password_field))
@@ -181,6 +189,10 @@ pub struct OnboardingState {
     message: Option<(String, bool)>, // (text, is_error)
     /// A mnemonic is kept off the screen until a key is pressed.
     hidden: bool,
+    /// The focused field is shown as typed rather than masked.
+    revealed: bool,
+    /// What of each field of the form is on screen.
+    scroll: Vec<Scroll>,
     data_root: PathBuf,
     wallet_name: String,
 }
@@ -217,6 +229,8 @@ impl OnboardingState {
             phase: Phase::Form,
             message: None,
             hidden: false,
+            revealed: false,
+            scroll: Vec::new(),
             data_root,
             wallet_name,
         }
@@ -246,9 +260,14 @@ impl OnboardingState {
                 ("F1".into(), "Show this help".into()),
             ],
             Phase::Form => {
+                let reveal = (
+                    REVEAL_KEY_NAME.into(),
+                    "Show or hide the focused field".into(),
+                );
                 if self.form.mode == FormMode::Insert {
                     vec![
                         ("Esc".into(), "Return to Normal mode".into()),
+                        reveal,
                         ("F1".into(), "Show this help".into()),
                     ]
                 } else {
@@ -263,6 +282,7 @@ impl OnboardingState {
                         ),
                         ("Tab / j / k".into(), "Move focus between fields".into()),
                         ("h / l".into(), "Cycle select options".into()),
+                        reveal,
                         ("Enter".into(), "Submit (on Submit field)".into()),
                         ("Esc".into(), "Quit onboarding".into()),
                         ("Ctrl+C / Ctrl+D".into(), "Quit".into()),
@@ -285,7 +305,10 @@ impl OnboardingState {
     fn shows_mnemonic(&self) -> bool {
         matches!(self.phase, Phase::Confirm(_))
             || (self.mode == OnboardingMode::Restore
-                && !Zeroizing::new(self.field_text(RESTORE_MNEMONIC)).is_empty())
+                && matches!(
+                    self.form.fields.get(RESTORE_MNEMONIC),
+                    Some(Field::MultiLineText(f)) if f.buffer().rope().len_chars() > 0
+                ))
     }
 
     fn word_count(&self) -> WordCount {
@@ -317,9 +340,15 @@ impl OnboardingState {
         false
     }
 
-    /// Run the create submit: check the password, generate the mnemonic, move
-    /// to the confirmation pane.
+    /// Run the create submit: check the passphrase and the password, generate
+    /// the mnemonic, move to the confirmation pane.
     fn try_create_submit(&mut self) -> Option<OnboardingOutcome> {
+        if *Zeroizing::new(self.field_text(CREATE_PASSPHRASE))
+            != *Zeroizing::new(self.field_text(CREATE_PASSPHRASE_CONFIRM))
+        {
+            self.message = Some(("passphrases do not match".into(), true));
+            return None;
+        }
         if !self.password_accepted(CREATE_PASSWORD, CREATE_CONFIRM) {
             return None;
         }
@@ -437,7 +466,12 @@ impl OnboardingState {
     }
 
     fn wipe_sensitive_fields_create(&mut self) {
-        for idx in [CREATE_PASSPHRASE, CREATE_PASSWORD, CREATE_CONFIRM] {
+        for idx in [
+            CREATE_PASSPHRASE,
+            CREATE_PASSPHRASE_CONFIRM,
+            CREATE_PASSWORD,
+            CREATE_CONFIRM,
+        ] {
             if let Some(Field::SingleLineText(f)) = self.form.fields.get_mut(idx) {
                 f.set_text("");
             }
@@ -466,8 +500,9 @@ impl OnboardingState {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Run the onboarding modal. Returns when the user creates/restores a wallet
-/// or explicitly quits. A mnemonic on screen is hidden once no key has been
-/// pressed for `idle_timeout`; nothing typed or generated is thrown away.
+/// or explicitly quits. Once no key has been pressed for `idle_timeout`, a field
+/// being shown is masked again and a mnemonic on screen is hidden; nothing
+/// typed or generated is thrown away.
 pub fn event_loop<B: Backend>(
     terminal: &mut Terminal<B>,
     state: &mut OnboardingState,
@@ -481,8 +516,11 @@ where
 
     loop {
         // Before drawing, so that waking from a suspend shows no frame of it.
-        if !state.hidden && idle.expired() && state.shows_mnemonic() {
-            state.hidden = true;
+        if idle.expired() {
+            state.revealed = false;
+            if state.shows_mnemonic() {
+                state.hidden = true;
+            }
         }
 
         terminal.draw(|f| {
@@ -501,6 +539,11 @@ where
             Event::Key(k) if k.kind == KeyEventKind::Press => {
                 let away = state.hidden || idle.expired();
                 idle.restart();
+                // As after a suspend: the deadline passed in the wait for this
+                // key, with nothing drawn since.
+                if away {
+                    state.revealed = false;
+                }
 
                 if k.modifiers.contains(KeyModifiers::CONTROL)
                     && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('d'))
@@ -526,6 +569,7 @@ where
                 // F1 opens the help overlay from any sub-state/mode.
                 // `?` is not used here so it can still be typed in form fields.
                 if k.code == KeyCode::F(1) {
+                    state.revealed = false;
                     help_overlay = Some(HelpOverlay::new(
                         match state.mode {
                             OnboardingMode::Create => "Create wallet",
@@ -556,6 +600,11 @@ where
                     Phase::Form => {}
                 }
 
+                if k.code == REVEAL_KEY {
+                    state.revealed = !state.revealed;
+                    continue;
+                }
+
                 // Enter on a Submit field fires the submit handler.
                 if k.code == KeyCode::Enter && state.form.mode == FormMode::Normal {
                     let focused_is_submit = matches!(
@@ -578,7 +627,12 @@ where
                     return Ok(OnboardingOutcome::Quit);
                 }
 
+                let focused = state.form.focused();
                 keys::form_key(&mut state.form, k);
+                // Leaving a field masks it again.
+                if state.form.focused() != focused {
+                    state.revealed = false;
+                }
             }
             Event::Resize(_, _) => continue,
             _ => continue,
@@ -626,9 +680,15 @@ fn draw_form_phase(f: &mut ratatui::Frame, area: Rect, state: &mut OnboardingSta
         .constraints([Constraint::Min(1), Constraint::Length(2)])
         .split(inner);
 
-    let result = draw_form(f, chunks[0], &mut state.form, &FormPalette::dark());
-    if let Some((cx, cy)) = result.cursor {
-        f.set_cursor_position((cx, cy));
+    let cursor = secret_form::draw_form(
+        f.buffer_mut(),
+        chunks[0],
+        &mut state.form,
+        state.revealed,
+        &mut state.scroll,
+    );
+    if let Some(at) = cursor {
+        f.set_cursor_position(at);
     }
 
     if let Some((msg, is_error)) = &state.message {
@@ -808,6 +868,113 @@ mod tests {
         match state.form.fields.get_mut(idx) {
             Some(Field::SingleLineText(f)) | Some(Field::MultiLineText(f)) => f.set_text(text),
             _ => panic!("field {idx} is not a text field"),
+        }
+    }
+
+    /// A form of each kind with every secret field filled.
+    fn filled(root: &std::path::Path) -> [OnboardingState; 2] {
+        let new = |mode| OnboardingState::new(mode, root.to_path_buf(), "test".into());
+        let mut create = new(OnboardingMode::Create);
+        set(&mut create, CREATE_PASSPHRASE, "quokka");
+        set(&mut create, CREATE_PASSPHRASE_CONFIRM, "quokka");
+        set(&mut create, CREATE_PASSWORD, "hunter2");
+        set(&mut create, CREATE_CONFIRM, "hunter2");
+        let mut restore = new(OnboardingMode::Restore);
+        set(&mut restore, RESTORE_MNEMONIC, "zebra zebra zebra");
+        set(&mut restore, RESTORE_PASSPHRASE, "quokka");
+        set(&mut restore, RESTORE_PASSWORD, "hunter2");
+        set(&mut restore, RESTORE_CONFIRM, "hunter2");
+        [create, restore]
+    }
+
+    fn key(code: KeyCode) -> (Duration, Event) {
+        (Duration::ZERO, Event::Key(code.into()))
+    }
+
+    #[test]
+    fn every_secret_field_is_drawn_masked() {
+        let dir = tempfile::TempDir::new().unwrap();
+        for mut state in filled(dir.path()) {
+            let shown = onboarding_after(&mut state, vec![]);
+            for secret in ["zebra", "quokka", "hunter2"] {
+                assert!(!shown.contains(secret), "{shown}");
+            }
+            assert!(shown.contains("*******"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn f2_shows_the_focused_field_until_it_is_left() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let [mut state, _] = filled(dir.path());
+        state.form.set_focus(CREATE_PASSPHRASE);
+
+        let shown = onboarding_after(&mut state, vec![key(REVEAL_KEY)]);
+        assert!(shown.contains("quokka"), "{shown}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+        let shown = onboarding_after(&mut state, vec![key(REVEAL_KEY)]);
+        assert!(!shown.contains("quokka"), "{shown}");
+
+        let away_and_back = vec![key(REVEAL_KEY), key(KeyCode::Tab), key(KeyCode::Char('k'))];
+        let shown = onboarding_after(&mut state, away_and_back);
+        assert_eq!(state.form.focused(), CREATE_PASSPHRASE);
+        assert!(!shown.contains("quokka"), "{shown}");
+
+        onboarding_after(&mut state, vec![key(REVEAL_KEY), key(KeyCode::F(1))]);
+        assert!(!state.revealed, "the help leaves the field shown");
+    }
+
+    #[test]
+    fn a_shown_field_is_masked_again_after_the_idle_time() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let [mut state, _] = filled(dir.path());
+        state.form.set_focus(CREATE_PASSPHRASE);
+
+        let mut events = vec![key(REVEAL_KEY)];
+        events.extend(idle_a_while());
+        let shown = onboarding_after(&mut state, events);
+        assert!(shown.contains("BIP-39 passphrase"), "{shown}");
+        assert!(!shown.contains("quokka"), "{shown}");
+    }
+
+    /// As after a suspend with a field shown: no turn of the loop comes between
+    /// the deadline and the key.
+    #[test]
+    fn a_key_read_after_the_idle_time_masks_the_field() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let [mut state, _] = filled(dir.path());
+        state.form.set_focus(CREATE_PASSPHRASE);
+
+        let late = (Duration::from_secs(1), Event::Key(KeyCode::F(12).into()));
+        let shown = onboarding_after(&mut state, vec![key(REVEAL_KEY), late]);
+        assert!(!shown.contains("quokka"), "{shown}");
+    }
+
+    #[test]
+    fn create_refuses_a_passphrase_typed_two_ways() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let [mut state, _] = filled(dir.path());
+        set(&mut state, CREATE_PASSPHRASE_CONFIRM, "quoka");
+        assert!(state.try_create_submit().is_none());
+        assert!(matches!(state.phase, Phase::Form));
+        assert_eq!(
+            state.message,
+            Some(("passphrases do not match".into(), true))
+        );
+    }
+
+    #[test]
+    fn the_button_of_each_form_fits_80_by_24() {
+        let dir = tempfile::TempDir::new().unwrap();
+        for (mut state, button) in filled(dir.path())
+            .into_iter()
+            .zip(["[ Create wallet ]", "[ Restore wallet ]"])
+        {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|f| draw(f, &mut state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let shown: String = buffer.content().iter().map(|c| c.symbol()).collect();
+            assert!(shown.contains(button), "{shown}");
         }
     }
 

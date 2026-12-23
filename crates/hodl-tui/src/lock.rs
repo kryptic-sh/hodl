@@ -3,9 +3,8 @@
 //! The password field is a single-field [`hjkl_form::Form`] backed by a
 //! [`hjkl_form::TextFieldEditor`]. Vim-modal input (Normal / Insert) routes
 //! through the form FSM; control keys (Ctrl-C/D, Esc-quit, manual lock) are
-//! intercepted before forwarding. The field text is rendered as `*` characters
-//! — hjkl-form has no native masked type, so we read the char count from the
-//! buffer and render a masked paragraph ourselves.
+//! intercepted before forwarding. The field is drawn masked, as onboarding
+//! draws its secrets: hjkl-form has no masked type.
 //!
 //! `w` opens a wallet-switcher overlay (`hjkl-picker`) listing all `.vault`
 //! files discovered in the data root. Selecting one emits `Outcome::SwitchWallet`.
@@ -51,6 +50,7 @@ use crate::app::DEFAULT_IDLE_TIMEOUT;
 use crate::events;
 use crate::help::{HelpAction, HelpOverlay};
 use crate::idle::IdleTimer;
+use crate::secret_form::{Scroll, draw_secret};
 
 /// Outcome reported back to the caller.
 #[derive(Debug)]
@@ -559,23 +559,24 @@ fn draw_locked(f: &mut ratatui::Frame, area: Rect, state: &mut LockState) {
     .alignment(Alignment::Center);
     f.render_widget(banner, chunks[0]);
 
-    let char_count = match state.form.fields.first() {
-        Some(Field::SingleLineText(field)) => field.text().chars().count(),
-        _ => 0,
-    };
     let mode_indicator = if state.form.mode == FormMode::Insert {
         "-- INSERT --  "
     } else {
         ""
     };
-    let masked = "*".repeat(char_count);
-    let prompt = Paragraph::new(Line::from(vec![
+    let prompt = Line::from(vec![
         Span::styled(mode_indicator, Style::default().fg(Color::Yellow)),
         Span::raw("password: "),
-        Span::raw(masked),
-    ]))
-    .block(Block::default().borders(Borders::ALL));
-    f.render_widget(prompt, chunks[1]);
+    ]);
+    let frame = Block::default().borders(Borders::ALL);
+    let mut typed = frame.inner(chunks[1]);
+    let taken = u16::try_from(prompt.width()).map_or(typed.width, |w| w.min(typed.width));
+    typed.x += taken;
+    typed.width -= taken;
+    f.render_widget(Paragraph::new(prompt).block(frame), chunks[1]);
+    if let Some(Field::SingleLineText(field)) = state.form.fields.first_mut() {
+        draw_secret(f.buffer_mut(), typed, field, false, &mut Scroll::default());
+    }
 
     // Show spinner while decrypting, otherwise show any status message.
     if state.pending_unlock.is_some() {
@@ -781,6 +782,20 @@ mod tests {
         let shown = lock_screen_after(half_typed_then(enter));
         assert!(shown.contains("auto-locked (idle)"), "{shown}");
         assert!(!shown.contains('*'), "{shown}");
+    }
+
+    #[test]
+    fn a_typed_password_is_drawn_as_stars() {
+        let mut state = LockState::new();
+        type_password(&mut state, "hunter2");
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        terminal
+            .draw(|f| draw_locked(f, f.area(), &mut state))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let shown: String = buffer.content().iter().map(|c| c.symbol()).collect();
+        assert!(shown.contains("password: ******* "), "{shown}");
+        assert!(!shown.contains("hunter2"), "{shown}");
     }
 
     #[test]
