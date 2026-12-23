@@ -6,10 +6,10 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use crossterm::event::{self, Event, KeyEventKind, MouseEventKind};
+use crossterm::event::{Event, KeyEventKind, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 
@@ -22,7 +22,9 @@ use crate::address_book::{self, AddressBookAction, AddressBookState};
 use crate::addresses::{self, AddressesAction, AddressesState};
 use crate::broadcasts::LeftBroadcasts;
 use crate::clipboard::ClipboardHandle;
+use crate::events;
 use crate::help::{HelpAction, HelpOverlay};
+use crate::idle::IdleTimer;
 use crate::lock::{self, Outcome as LockOutcome};
 use crate::onboarding::{self, OnboardingMode, OnboardingOutcome, OnboardingState};
 use crate::receive::{self, ReceiveAction, ReceiveState};
@@ -66,9 +68,9 @@ pub struct App {
     unlocked: Option<UnlockedWallet>,
     config: Config,
     screen: Screen,
-    /// Derived from `config.lock.idle_timeout_secs` at construction time.
-    idle_timeout: Duration,
-    last_activity: Instant,
+    /// The deadline every unlocked screen locks by, its timeout from
+    /// `config.lock.idle_timeout_secs`.
+    idle: IdleTimer,
     clipboard: ClipboardHandle,
     /// Contextual help overlay; drawn on top of the active screen when `Some`.
     help_overlay: Option<HelpOverlay>,
@@ -100,8 +102,7 @@ impl App {
             unlocked: None,
             config,
             screen: Screen::Lock,
-            idle_timeout,
-            last_activity: Instant::now(),
+            idle: IdleTimer::new(idle_timeout),
             clipboard,
             help_overlay: None,
             tofu_overlay: None,
@@ -128,8 +129,7 @@ impl App {
             unlocked: None,
             config,
             screen: Screen::Onboarding(Box::new(ob_state)),
-            idle_timeout,
-            last_activity: Instant::now(),
+            idle: IdleTimer::new(idle_timeout),
             clipboard,
             help_overlay: None,
             tofu_overlay: None,
@@ -156,8 +156,7 @@ impl App {
             unlocked: None,
             config,
             screen: Screen::Onboarding(Box::new(ob_state)),
-            idle_timeout,
-            last_activity: Instant::now(),
+            idle: IdleTimer::new(idle_timeout),
             clipboard,
             help_overlay: None,
             tofu_overlay: None,
@@ -183,8 +182,7 @@ impl App {
             unlocked: None,
             config,
             screen: Screen::Lock,
-            idle_timeout,
-            last_activity: Instant::now(),
+            idle: IdleTimer::new(idle_timeout),
             clipboard,
             help_overlay: None,
             tofu_overlay: None,
@@ -209,13 +207,17 @@ impl App {
         B::Error: Send + Sync + 'static,
     {
         loop {
+            if self.lock_if_idle() {
+                continue;
+            }
             match &self.screen {
                 Screen::Lock => {
                     let wallet = match &self.wallet {
                         Some(w) => w,
                         None => return Ok(()),
                     };
-                    match lock::event_loop(terminal, wallet, self.idle_timeout, &self.data_root)? {
+                    match lock::event_loop(terminal, wallet, self.idle.timeout(), &self.data_root)?
+                    {
                         LockOutcome::Quit => return Ok(()),
                         LockOutcome::AutoLocked => continue,
                         LockOutcome::SwitchWallet(name) => {
@@ -235,28 +237,7 @@ impl App {
                             }
                             continue;
                         }
-                        LockOutcome::Unlocked(u) => {
-                            self.unlocked = Some(u);
-                            // Build the per-wallet scan cache from the freshly-derived
-                            // cache key so subsequent `start_load` calls can prime
-                            // the summary card from disk before the network roundtrip.
-                            if let (Some(unlocked), Some(wallet)) = (&self.unlocked, &self.wallet) {
-                                let key = unlocked.cache_key();
-                                self.scan_cache =
-                                    Some(ScanCache::open(&self.data_root, &wallet.name, key));
-                            }
-                            // Build the Accounts screen and immediately kick off the
-                            // background load so the animated spinner appears at once.
-                            let mut acc_state = self.make_accounts();
-                            if let Some(unlocked) = &self.unlocked {
-                                let cached = self
-                                    .scan_cache
-                                    .as_ref()
-                                    .and_then(|c| c.get(acc_state.current_chain));
-                                acc_state.start_load(unlocked, cached);
-                            }
-                            self.screen = Screen::Accounts(Box::new(acc_state));
-                        }
+                        LockOutcome::Unlocked(u) => self.enter_unlocked(u),
                     }
                 }
                 Screen::Onboarding(_) => {
@@ -264,7 +245,7 @@ impl App {
                         Screen::Onboarding(s) => s,
                         _ => unreachable!(),
                     };
-                    match onboarding::event_loop(terminal, ob_state)? {
+                    match onboarding::event_loop(terminal, ob_state, self.idle.timeout())? {
                         OnboardingOutcome::Quit => return Ok(()),
                         OnboardingOutcome::Created(w) | OnboardingOutcome::Restored(w) => {
                             self.wallet = Some(w);
@@ -273,24 +254,11 @@ impl App {
                     }
                 }
                 Screen::Accounts(_) => {
-                    // While a background load is in flight, reset `last_activity`
-                    // so the idle timeout cannot fire mid-load.
-                    if let Screen::Accounts(s) = &self.screen
-                        && s.is_scanning()
-                    {
-                        self.last_activity = Instant::now();
-                    }
-
-                    if self.last_activity.elapsed() >= self.idle_timeout {
-                        self.do_lock();
-                        continue;
-                    }
-
                     self.poll_broadcasts();
 
                     // Poll the background load channel before waiting for events.
                     // If data just arrived we redraw immediately; if still empty
-                    // we fall through to event::poll with the short timeout.
+                    // we fall through to events::poll with the short timeout.
                     if let Screen::Accounts(s) = &mut self.screen
                         && s.poll_scan()
                     {
@@ -333,7 +301,7 @@ impl App {
                         Duration::from_millis(250)
                     };
 
-                    if !event::poll(wait)? {
+                    if !events::poll(wait)? {
                         terminal.draw(|f| {
                             let area = f.area();
                             if let Screen::Accounts(s) = &mut self.screen {
@@ -349,11 +317,9 @@ impl App {
                         continue;
                     }
 
-                    let ev = event::read()?;
-                    if matches!(&ev, Event::Key(k) if k.kind == KeyEventKind::Press)
-                        || matches!(&ev, Event::Mouse(_))
-                    {
-                        self.last_activity = Instant::now();
+                    let ev = events::read()?;
+                    if !self.idle.admits(&ev) {
+                        continue;
                     }
 
                     // TOFU overlay absorbs all keys first (higher priority than help).
@@ -567,7 +533,7 @@ impl App {
                     }
                 }
                 Screen::AddressBook(_) => {
-                    if !event::poll(Duration::from_millis(250))? {
+                    if !events::poll(Duration::from_millis(250))? {
                         terminal.draw(|f| {
                             let area = f.area();
                             if let Screen::AddressBook(s) = &mut self.screen {
@@ -580,11 +546,9 @@ impl App {
                         continue;
                     }
 
-                    let ev = event::read()?;
-                    if matches!(&ev, Event::Key(k) if k.kind == KeyEventKind::Press)
-                        || matches!(&ev, Event::Mouse(_))
-                    {
-                        self.last_activity = Instant::now();
+                    let ev = events::read()?;
+                    if !self.idle.admits(&ev) {
+                        continue;
                     }
 
                     // Overlay absorbs all keys when open.
@@ -709,7 +673,7 @@ impl App {
                         Duration::from_millis(250)
                     };
 
-                    if !event::poll(wait)? {
+                    if !events::poll(wait)? {
                         terminal.draw(|f| {
                             let area = f.area();
                             if let Screen::Addresses {
@@ -731,11 +695,9 @@ impl App {
                         continue;
                     }
 
-                    let ev = event::read()?;
-                    if matches!(&ev, Event::Key(k) if k.kind == KeyEventKind::Press)
-                        || matches!(&ev, Event::Mouse(_))
-                    {
-                        self.last_activity = Instant::now();
+                    let ev = events::read()?;
+                    if !self.idle.admits(&ev) {
+                        continue;
                     }
 
                     // TOFU overlay absorbs all keys first.
@@ -843,14 +805,8 @@ impl App {
                     {
                         let len = accounts.address_rows().len();
                         match m.kind {
-                            MouseEventKind::ScrollUp => {
-                                addresses.move_selection(-1, len);
-                                self.last_activity = Instant::now();
-                            }
-                            MouseEventKind::ScrollDown => {
-                                addresses.move_selection(1, len);
-                                self.last_activity = Instant::now();
-                            }
+                            MouseEventKind::ScrollUp => addresses.move_selection(-1, len),
+                            MouseEventKind::ScrollDown => addresses.move_selection(1, len),
                             _ => {}
                         }
                     }
@@ -910,7 +866,7 @@ impl App {
                     }
                 }
                 Screen::Receive(_) => {
-                    if !event::poll(Duration::from_millis(250))? {
+                    if !events::poll(Duration::from_millis(250))? {
                         terminal.draw(|f| {
                             let area = f.area();
                             if let Screen::Receive(s) = &mut self.screen {
@@ -923,11 +879,9 @@ impl App {
                         continue;
                     }
 
-                    let ev = event::read()?;
-                    if matches!(&ev, Event::Key(k) if k.kind == KeyEventKind::Press)
-                        || matches!(&ev, Event::Mouse(_))
-                    {
-                        self.last_activity = Instant::now();
+                    let ev = events::read()?;
+                    if !self.idle.admits(&ev) {
+                        continue;
                     }
 
                     // Overlay absorbs all keys when open.
@@ -998,13 +952,14 @@ impl App {
                         Screen::Send(s) => s,
                         _ => unreachable!(),
                     };
-                    let result = send::event_loop(terminal, send_state, unlocked);
+                    let result = send::event_loop(terminal, send_state, unlocked, &mut self.idle);
                     // Before `?`, so that no broadcast goes unreported.
                     self.follow_broadcast();
                     match result? {
                         SendAction::Back | SendAction::Quit => {
                             self.enter_accounts();
                         }
+                        SendAction::Lock => self.do_lock(),
                     }
                 }
                 Screen::Settings => {
@@ -1012,16 +967,51 @@ impl App {
                         .unwrap_or_else(|_| self.data_root.join("config.toml"));
                     let mut settings_state = SettingsState::new(&self.config, cfg_path);
 
-                    match settings::event_loop(terminal, &mut settings_state, &self.config)? {
+                    let action = settings::event_loop(
+                        terminal,
+                        &mut settings_state,
+                        &self.config,
+                        &mut self.idle,
+                    )?;
+                    match action {
                         SettingsAction::Saved(new_cfg) => self.apply_settings(new_cfg),
                         SettingsAction::Back => {
                             self.enter_accounts();
                         }
                         SettingsAction::Quit => return Ok(()),
+                        SettingsAction::Lock => self.do_lock(),
                     }
                 }
             }
         }
+    }
+
+    /// Lock once the idle deadline has passed, whichever unlocked screen is up
+    /// and whatever it is waiting for. Onboarding and the lock screen have no
+    /// open wallet, and see to their secrets themselves.
+    fn lock_if_idle(&mut self) -> bool {
+        let unlocked = !matches!(self.screen, Screen::Lock | Screen::Onboarding(_));
+        let locks = unlocked && self.idle.expired();
+        if locks {
+            self.do_lock();
+        }
+        locks
+    }
+
+    /// Go on to the Accounts screen with the wallet just opened.
+    fn enter_unlocked(&mut self, unlocked: UnlockedWallet) {
+        // The lock screen kept its own deadline: this one is as old as the last
+        // key before the lock.
+        self.idle.restart();
+        // Build the per-wallet scan cache from the freshly-derived cache key so
+        // `start_load` can prime the summary card from disk before the network
+        // roundtrip.
+        if let Some(wallet) = &self.wallet {
+            let key = unlocked.cache_key();
+            self.scan_cache = Some(ScanCache::open(&self.data_root, &wallet.name, key));
+        }
+        self.unlocked = Some(unlocked);
+        self.enter_accounts();
     }
 
     /// Take in the broadcasts that have ended, for the Accounts screen.
@@ -1067,7 +1057,8 @@ impl App {
         }
         self.config = new_cfg;
         // Re-derive the idle timeout from the updated config.
-        self.idle_timeout = idle_timeout_from_config(&self.config);
+        self.idle
+            .set_timeout(idle_timeout_from_config(&self.config));
         self.enter_accounts();
     }
 
@@ -1096,13 +1087,21 @@ impl App {
     }
 
     fn do_lock(&mut self) {
+        // A broadcast on the Send screen goes on past the lock, and how one
+        // that is still on screen ended is told after the next unlock.
+        self.follow_broadcast();
+        if let Screen::Send(s) = &mut self.screen
+            && let Some(report) = s.take_report()
+        {
+            self.broadcasts.tell(report);
+        }
         self.unlocked = None;
         // Drop the per-wallet cache. `ScanCache::Drop` zeroizes the
         // cache key — the on-disk blobs remain (they re-decrypt on
         // the next unlock).
         self.scan_cache = None;
         self.screen = Screen::Lock;
-        self.last_activity = Instant::now();
+        self.idle.restart();
         self.help_overlay = None;
         self.tofu_overlay = None;
     }
@@ -1156,8 +1155,7 @@ mod tests {
             unlocked: None,
             config: Config::default(),
             screen: Screen::Lock,
-            idle_timeout: DEFAULT_IDLE_TIMEOUT,
-            last_activity: Instant::now(),
+            idle: IdleTimer::new(DEFAULT_IDLE_TIMEOUT),
             clipboard: ClipboardHandle::new().unwrap(),
             help_overlay: None,
             tofu_overlay: None,
@@ -1187,6 +1185,131 @@ mod tests {
             panic!("not on Accounts");
         };
         s.broadcast_notice.clone()
+    }
+
+    fn terminal() -> Terminal<ratatui::backend::TestBackend> {
+        Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap()
+    }
+
+    /// Run `screen` with its deadline passed and no key. It has to lock, and
+    /// with no wallet to show a lock screen for, `run` then returns.
+    fn locks_when_idle(app: &mut App, screen: Screen) {
+        app.screen = screen;
+        app.idle.set_timeout(Duration::ZERO);
+        app.run(&mut terminal()).expect("locked");
+        assert!(matches!(app.screen, Screen::Lock));
+    }
+
+    #[test]
+    fn the_accounts_screen_locks_while_a_scan_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let mut accounts = app.make_accounts();
+        let (scan, _running) = accounts.hang_a_scan();
+        app.screen = Screen::Accounts(Box::new(accounts));
+        app.idle.set_timeout(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(60));
+        app.run(&mut terminal()).expect("locked");
+        assert!(matches!(app.screen, Screen::Lock));
+        assert!(scan.check().is_err(), "the scan goes on");
+    }
+
+    #[test]
+    fn the_address_book_locks_when_idle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let book = AddressBookState::new(AddressBook::default(), tmp.path().join("book.toml"));
+        locks_when_idle(&mut app, Screen::AddressBook(Box::new(book)));
+    }
+
+    #[test]
+    fn the_addresses_screen_locks_when_idle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        let screen = Screen::Addresses {
+            addresses: Box::new(AddressesState::new(ChainId::Bitcoin, 84, 0)),
+            accounts: Box::new(app.make_accounts()),
+        };
+        locks_when_idle(&mut app, screen);
+    }
+
+    fn receive() -> Screen {
+        let address = hodl_core::Address::new("bc1qexample", ChainId::Bitcoin);
+        Screen::Receive(ReceiveState::new(address, "m/84'/0'/0'/0/0".into()))
+    }
+
+    #[test]
+    fn the_receive_screen_locks_when_idle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        locks_when_idle(&mut app, receive());
+    }
+
+    /// As after a suspend: the deadline passes while the screen waits for keys,
+    /// and the next thing it reads is one.
+    #[test]
+    fn a_key_read_after_the_deadline_locks_instead() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.screen = receive();
+        app.idle.set_timeout(Duration::from_millis(500));
+        let key = Event::Key(crossterm::event::KeyCode::Char('?').into());
+        events::push(Duration::from_secs(1), key);
+        app.run(&mut terminal()).expect("locked");
+        assert!(matches!(app.screen, Screen::Lock));
+        assert!(app.help_overlay.is_none());
+    }
+
+    #[test]
+    fn unlocking_starts_the_deadline_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        // No server is asked.
+        app.config.chains.clear();
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon \
+                      abandon abandon abandon about";
+        let kdf = hodl_wallet::vault::KdfParams::testing();
+        let wallet = Wallet::create(tmp.path(), "w", phrase, "", b"pw", kdf).unwrap();
+        let unlocked = wallet.unlock(b"pw").unwrap();
+        app.idle.set_timeout(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(1100));
+        app.enter_unlocked(unlocked);
+        assert!(!app.idle.expired(), "it would lock at once");
+    }
+
+    #[test]
+    fn a_lock_keeps_the_broadcast_the_send_screen_follows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.open_send(ChainId::Bitcoin, 0, 0);
+        let (tx, broadcast) = pending(ChainId::Bitcoin);
+        let cancel = broadcast.cancel.clone();
+        let Screen::Send(send) = &mut app.screen else {
+            panic!("not on Send");
+        };
+        send.set_broadcast(broadcast);
+        app.do_lock();
+        assert!(cancel.check().is_ok(), "the lock stopped it");
+        app.enter_accounts();
+        tx.send(BroadcastOutcome::Ok("abc".into())).unwrap();
+        assert!(notice(&mut app).unwrap().ends_with("sent: abc"));
+    }
+
+    #[test]
+    fn a_lock_keeps_the_outcome_still_on_the_send_screen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app(tmp.path());
+        app.open_send(ChainId::Bitcoin, 0, 0);
+        let (tx, broadcast) = pending(ChainId::Bitcoin);
+        let Screen::Send(send) = &mut app.screen else {
+            panic!("not on Send");
+        };
+        send.set_broadcast(broadcast);
+        tx.send(BroadcastOutcome::Ok("abc".into())).unwrap();
+        assert!(send.poll());
+        app.do_lock();
+        app.enter_accounts();
+        assert!(notice(&mut app).unwrap().ends_with("sent: abc"));
     }
 
     #[test]

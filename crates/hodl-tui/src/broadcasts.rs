@@ -84,6 +84,11 @@ impl LeftBroadcasts {
         self.pending.push(broadcast);
     }
 
+    /// Take in the outcome of one that ended on a screen that is now gone.
+    pub fn tell(&mut self, report: String) {
+        self.ended.push(report);
+    }
+
     /// Stop those in progress. A request already with a server still completes.
     pub fn cancel(&self) {
         for broadcast in &self.pending {

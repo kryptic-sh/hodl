@@ -160,18 +160,6 @@ impl ActiveChain {
         }
     }
 
-    /// BIP-44-style derivation path for `(account, index)` on the external
-    /// chain (change=0). Bitcoin family uses the chain's actual purpose
-    /// (44 / 49 / 84 / 86); EVM and Monero are pinned at BIP-44.
-    pub fn derivation_path(&self, account: u32, index: u32) -> String {
-        let coin = self.chain_id().slip44();
-        let purpose = match self {
-            ActiveChain::Bitcoin(c) => c.purpose().number(),
-            ActiveChain::Ethereum(_, _) | ActiveChain::Monero(_) => 44,
-        };
-        format!("m/{purpose}'/{coin}'/{account}'/0/{index}")
-    }
-
     pub fn derive(&self, seed: &[u8; 64], account: u32, index: u32) -> Result<Address> {
         match self {
             ActiveChain::Bitcoin(c) => c.derive(seed, account, index),
@@ -371,6 +359,35 @@ impl ActiveChain {
 pub(crate) fn coin_amount(atoms: u128, chain: ChainId) -> String {
     // No chain has more decimals than fit.
     format_token(atoms, chain.decimals() as u8, chain.ticker())
+}
+
+/// BIP-44-style derivation path for `(account, index)` on the external chain
+/// (change=0). Bitcoin family uses the chain's send purpose; EVM and Monero are
+/// pinned at BIP-44.
+pub fn derivation_path(id: ChainId, account: u32, index: u32) -> String {
+    let purpose = match id {
+        ChainId::Ethereum | ChainId::BscMainnet | ChainId::Monero => 44,
+        _ => BitcoinChain::default_send_purpose(id).number(),
+    };
+    format!("m/{purpose}'/{}'/{account}'/0/{index}", id.slip44())
+}
+
+/// The first receive address of `id`'s first account. No server is asked.
+pub fn first_address(id: ChainId, seed: &[u8; 64]) -> Result<Address> {
+    let address = match id {
+        ChainId::Ethereum | ChainId::BscMainnet => {
+            hodl_chain_ethereum::derive::derive_address(seed, 0, 0)?
+        }
+        ChainId::Monero => {
+            return MoneroChain::new(XmrNetworkParams::MAINNET, None, None).derive(seed, 0, 0);
+        }
+        _ => {
+            let purpose = BitcoinChain::default_send_purpose(id);
+            let params = btc_network_params(id);
+            hodl_chain_bitcoin::derive::derive_address(seed, purpose, &params, 0, 0, 0)?
+        }
+    };
+    Ok(Address::new(address, id))
 }
 
 fn btc_network_params(id: ChainId) -> BtcNetworkParams {

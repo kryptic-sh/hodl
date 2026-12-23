@@ -6,10 +6,11 @@
 //! text is zeroized on submit regardless of outcome.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::keys;
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use hjkl_editor_tui::form::{FormPalette, draw_form};
 #[cfg(feature = "keyring")]
 use hjkl_form::CheckboxField;
@@ -22,7 +23,7 @@ use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use hodl_wallet::Wallet;
 use hodl_wallet::mnemonic::{self, WordCount};
@@ -30,7 +31,9 @@ use hodl_wallet::vault::KdfParams;
 #[cfg(feature = "keyring")]
 use hodl_wallet::{WalletMeta, keyring as wallet_keyring};
 
+use crate::events;
 use crate::help::{HelpAction, HelpOverlay};
+use crate::idle::IdleTimer;
 
 /// Result of onboarding — either a ready wallet or a user quit.
 #[derive(Debug)]
@@ -176,6 +179,8 @@ pub struct OnboardingState {
     form: Form,
     phase: Phase,
     message: Option<(String, bool)>, // (text, is_error)
+    /// A mnemonic is kept off the screen until a key is pressed.
+    hidden: bool,
     data_root: PathBuf,
     wallet_name: String,
 }
@@ -211,6 +216,7 @@ impl OnboardingState {
             form,
             phase: Phase::Form,
             message: None,
+            hidden: false,
             data_root,
             wallet_name,
         }
@@ -272,6 +278,14 @@ impl OnboardingState {
             Some(Field::SingleLineText(f)) | Some(Field::MultiLineText(f)) => f.text(),
             _ => String::new(),
         }
+    }
+
+    /// Whether a mnemonic is on screen: a new one to write down, or one being
+    /// restored.
+    fn shows_mnemonic(&self) -> bool {
+        matches!(self.phase, Phase::Confirm(_))
+            || (self.mode == OnboardingMode::Restore
+                && !Zeroizing::new(self.field_text(RESTORE_MNEMONIC)).is_empty())
     }
 
     fn word_count(&self) -> WordCount {
@@ -457,17 +471,25 @@ impl OnboardingState {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Run the onboarding modal. Returns when the user creates/restores a wallet
-/// or explicitly quits.
+/// or explicitly quits. A mnemonic on screen is hidden once no key has been
+/// pressed for `idle_timeout`; nothing typed or generated is thrown away.
 pub fn event_loop<B: Backend>(
     terminal: &mut Terminal<B>,
     state: &mut OnboardingState,
+    idle_timeout: Duration,
 ) -> Result<OnboardingOutcome>
 where
     B::Error: Send + Sync + 'static,
 {
     let mut help_overlay: Option<HelpOverlay> = None;
+    let mut idle = IdleTimer::new(idle_timeout);
 
     loop {
+        // Before drawing, so that waking from a suspend shows no frame of it.
+        if !state.hidden && idle.expired() && state.shows_mnemonic() {
+            state.hidden = true;
+        }
+
         terminal.draw(|f| {
             let area = f.area();
             draw(f, state);
@@ -476,16 +498,26 @@ where
             }
         })?;
 
-        if !event::poll(std::time::Duration::from_millis(250))? {
+        if !events::poll(Duration::from_millis(250))? {
             continue;
         }
 
-        match event::read()? {
+        match events::read()? {
             Event::Key(k) if k.kind == KeyEventKind::Press => {
+                let away = state.hidden || idle.expired();
+                idle.restart();
+
                 if k.modifiers.contains(KeyModifiers::CONTROL)
                     && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('d'))
                 {
                     return Ok(OnboardingOutcome::Quit);
+                }
+
+                // A key after the idle time only brings the mnemonic back: what
+                // else it did would be done unseen.
+                if away && state.shows_mnemonic() {
+                    state.hidden = false;
+                    continue;
                 }
 
                 // Overlay absorbs all keys when open.
@@ -561,6 +593,10 @@ where
 
 fn draw(f: &mut ratatui::Frame, state: &mut OnboardingState) {
     let area = f.area();
+    if state.hidden {
+        draw_hidden(f, area);
+        return;
+    }
     match &state.phase.clone_phrase() {
         Some(phrase) => draw_confirm(f, area, phrase, &state.message),
         None => draw_form_phase(f, area, state),
@@ -624,6 +660,20 @@ fn draw_form_phase(f: &mut ratatui::Frame, area: Rect, state: &mut OnboardingSta
     }
 }
 
+fn draw_hidden(f: &mut ratatui::Frame, area: Rect) {
+    let block = Block::default()
+        .title(" hodl • Hidden ")
+        .borders(Borders::ALL);
+    let text = Paragraph::new(vec![
+        Line::from(""),
+        Line::from("Hidden after a while without a key."),
+        Line::from("press any key to show it again"),
+    ])
+    .block(block)
+    .alignment(Alignment::Center);
+    f.render_widget(text, area);
+}
+
 fn draw_confirm(
     f: &mut ratatui::Frame,
     area: Rect,
@@ -685,6 +735,78 @@ mod tests {
     use super::*;
     #[cfg(not(feature = "keyring"))]
     use crossterm::event::KeyEvent;
+
+    /// Run onboarding over `events` with a deadline of half a second, and return
+    /// what it showed last.
+    fn onboarding_after(state: &mut OnboardingState, events: Vec<(Duration, Event)>) -> String {
+        for (after, event) in events {
+            events::push(after, event);
+        }
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        // Ends as the script does.
+        assert!(event_loop(&mut terminal, state, Duration::from_millis(500)).is_err());
+        let buffer = terminal.backend().buffer();
+        buffer.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    /// Nothing for longer than the deadline, and one more event to draw by.
+    fn idle_a_while() -> Vec<(Duration, Event)> {
+        let resize = Event::Resize(80, 30);
+        vec![
+            (Duration::from_secs(1), resize.clone()),
+            (Duration::ZERO, resize),
+        ]
+    }
+
+    #[test]
+    fn an_idle_new_mnemonic_is_hidden_until_a_key_is_pressed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut state = OnboardingState::new(OnboardingMode::Create, root, "test".into());
+        for field in [CREATE_PASSWORD, CREATE_CONFIRM] {
+            if let Some(Field::SingleLineText(f)) = state.form.fields.get_mut(field) {
+                f.set_text("hunter2");
+            }
+        }
+        assert!(state.try_create_submit().is_none());
+        let Phase::Confirm(phrase) = &state.phase else {
+            panic!("no mnemonic to write down");
+        };
+        let first_line = phrase
+            .split_whitespace()
+            .take(4)
+            .collect::<Vec<_>>()
+            .join("  ");
+
+        let shown = onboarding_after(&mut state, idle_a_while());
+        assert!(shown.contains("press any key"), "{shown}");
+        assert!(!shown.contains(&first_line), "{shown}");
+
+        // Enter would confirm a mnemonic that was not on screen.
+        let enter = Event::Key(KeyCode::Enter.into());
+        let resize = (Duration::ZERO, Event::Resize(80, 30));
+        let shown = onboarding_after(&mut state, vec![(Duration::ZERO, enter), resize]);
+        assert!(shown.contains(&first_line), "{shown}");
+        assert!(matches!(state.phase, Phase::Confirm(_)));
+        assert!(
+            Wallet::open(dir.path(), "test").is_err(),
+            "a wallet was made"
+        );
+    }
+
+    #[test]
+    fn an_idle_restored_mnemonic_is_hidden_and_kept() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut state = OnboardingState::new(OnboardingMode::Restore, root, "test".into());
+        if let Some(Field::MultiLineText(f)) = state.form.fields.get_mut(RESTORE_MNEMONIC) {
+            f.set_text("zebra zebra zebra");
+        }
+        let shown = onboarding_after(&mut state, idle_a_while());
+        assert!(shown.contains("press any key"), "{shown}");
+        assert!(!shown.contains("zebra"), "{shown}");
+        assert_eq!(state.field_text(RESTORE_MNEMONIC), "zebra zebra zebra");
+    }
 
     #[test]
     fn validate_mnemonic_rejects_short() {

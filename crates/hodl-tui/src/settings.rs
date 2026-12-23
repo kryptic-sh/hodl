@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use crate::keys;
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use hjkl_editor_tui::form::{FormPalette, draw_form};
 use hjkl_form::{
     CheckboxField, Field, FieldMeta, Form, FormMode, SelectField, SubmitField, TextFieldEditor,
@@ -23,7 +23,9 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
+use crate::events;
 use crate::help::{HelpAction, HelpOverlay};
+use crate::idle::IdleTimer;
 
 /// Action emitted to the parent app loop.
 #[derive(Debug)]
@@ -34,6 +36,8 @@ pub enum SettingsAction {
     Back,
     /// Quit the application.
     Quit,
+    /// The idle deadline passed.
+    Lock,
 }
 
 // ── Field indices ──────────────────────────────────────────────────────────
@@ -178,6 +182,7 @@ pub fn event_loop<B: Backend>(
     terminal: &mut Terminal<B>,
     state: &mut SettingsState,
     base_config: &Config,
+    idle: &mut IdleTimer,
 ) -> Result<SettingsAction>
 where
     B::Error: Send + Sync + 'static,
@@ -185,6 +190,10 @@ where
     let mut help_overlay: Option<HelpOverlay> = None;
 
     loop {
+        if idle.expired() {
+            return Ok(SettingsAction::Lock);
+        }
+
         terminal.draw(|f| {
             let area = f.area();
             draw(f, area, state);
@@ -193,11 +202,15 @@ where
             }
         })?;
 
-        if !event::poll(std::time::Duration::from_millis(250))? {
+        if !events::poll(std::time::Duration::from_millis(250))? {
             continue;
         }
 
-        match event::read()? {
+        let event = events::read()?;
+        if !idle.admits(&event) {
+            return Ok(SettingsAction::Lock);
+        }
+        match event {
             Event::Key(k) if k.kind == KeyEventKind::Press => {
                 if k.modifiers.contains(KeyModifiers::CONTROL)
                     && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('d'))
@@ -295,6 +308,17 @@ mod tests {
     fn make_state(config: &Config, tmp: &TempDir) -> SettingsState {
         let path = tmp.path().join("config.toml");
         SettingsState::new(config, path)
+    }
+
+    #[test]
+    fn the_settings_screen_locks_when_idle() {
+        let dir = TempDir::new().unwrap();
+        let cfg = Config::default();
+        let mut state = make_state(&cfg, &dir);
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        let mut idle = IdleTimer::new(std::time::Duration::ZERO);
+        let action = event_loop(&mut terminal, &mut state, &cfg, &mut idle);
+        assert!(matches!(action, Ok(SettingsAction::Lock)), "{action:?}");
     }
 
     #[test]

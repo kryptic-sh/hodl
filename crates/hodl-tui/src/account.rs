@@ -51,7 +51,7 @@ use zeroize::Zeroize;
 
 use hodl_wallet::UnlockedWallet;
 
-use crate::active_chain::ActiveChain;
+use crate::active_chain::{ActiveChain, derivation_path, first_address};
 use crate::format;
 use crate::tofu_overlay::TofuMismatchInfo;
 
@@ -248,6 +248,16 @@ impl AccountState {
             token_rows: Vec::new(),
             in_flight_addresses: HashMap::new(),
         }
+    }
+
+    /// A scan that never ends, for as long as what is returned second is held.
+    /// The first is the flag that stops it.
+    #[cfg(test)]
+    pub(crate) fn hang_a_scan(&mut self) -> (Cancel, Box<dyn std::any::Any>) {
+        let (tx, rx) = mpsc::channel::<ScanEvent>();
+        let cancel = Cancel::default();
+        self.pending_scan = Some((rx, CancelOnDrop(cancel.clone())));
+        (cancel, Box::new(tx))
     }
 
     /// Returns `true` while a scan is in flight.
@@ -466,34 +476,21 @@ impl AccountState {
     /// screen.
     ///
     /// Returns the first used receive address (change=0) if any exist;
-    /// otherwise falls back to deriving index 0. The path matches the chain's
-    /// actual purpose via `ActiveChain::derivation_path`.
+    /// otherwise falls back to deriving index 0. No server is asked: this runs
+    /// on the UI thread, where nothing may wait, the idle lock included.
     pub fn pick_receive(&self, wallet: &UnlockedWallet) -> Option<(Address, String)> {
-        let active = ActiveChain::from_chain_id(
-            self.current_chain,
-            &self.config,
-            &self.known_hosts,
-            &self.data_root,
-            &Cancel::default(),
-        )
-        .ok()?;
-
         // Try first used receive address (change=0) from the scan.
         if let Some(scan) = &self.scan
             && let Some(used) = scan.used.iter().find(|u| u.change == 0)
         {
             let addr = Address::new(used.address.clone(), self.current_chain);
-            let path = active.derivation_path(0, used.index);
+            let path = derivation_path(self.current_chain, 0, used.index);
             return Some((addr, path));
         }
 
-        // Fallback: derive index 0 from the wallet seed. Zeroize the local
-        // copy once the derive returns (see AGENTS.md security rules).
-        let mut seed: [u8; 64] = *wallet.seed().as_bytes();
-        let result = active.derive(&seed, 0, 0).ok();
-        seed.zeroize();
-        let addr = result?;
-        let path = active.derivation_path(0, 0);
+        // Fallback: derive index 0 from the wallet seed.
+        let addr = first_address(self.current_chain, wallet.seed().as_bytes()).ok()?;
+        let path = derivation_path(self.current_chain, 0, 0);
         Some((addr, path))
     }
 
@@ -1224,6 +1221,29 @@ mod tests {
         state.pending_scan = Some((rx, CancelOnDrop(cancel.clone())));
         drop(state);
         assert!(cancel.check().is_err());
+    }
+
+    /// The wallet of the BIP-39 test phrase, unlocked.
+    fn abandon_wallet(dir: &Path) -> UnlockedWallet {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon \
+                      abandon abandon abandon about";
+        let kdf = hodl_wallet::vault::KdfParams::testing();
+        let wallet = hodl_wallet::Wallet::create(dir, "w", phrase, "", b"pw", kdf).unwrap();
+        wallet.unlock(b"pw").unwrap()
+    }
+
+    #[test]
+    fn the_receive_address_needs_no_server() {
+        let mut state = make_state();
+        state.config.chains.clear();
+        let dir = tempfile::tempdir().unwrap();
+        let wallet = abandon_wallet(dir.path());
+        let (address, path) = state.pick_receive(&wallet).expect("an address");
+        assert_eq!(
+            address.as_str(),
+            "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+        );
+        assert_eq!(path, "m/84'/0'/0'/0/0");
     }
 
     /// The fake server cancels the scan while it answers the handshake: the

@@ -60,6 +60,15 @@ and this project adheres to
   that stopped before it was signed now says that it was not sent.
 - Text from a server that is printed to the terminal as hodl quits has its
   control characters removed.
+- The idle lock applies on every screen of an open wallet. It worked on Accounts
+  only: Addresses, Receive, Send, Settings and the address book stayed open for
+  as long as hodl ran. A running scan or build no longer puts it off, and time
+  the computer sleeps counts. A send not yet confirmed is dropped; one you have
+  confirmed goes on, and Accounts says how it ended after you unlock.
+- The lock screen forgets a half-typed password after the idle time. It said it
+  had locked and left the password in the field.
+- Create and Restore hide the mnemonic after the idle time, until a key is
+  pressed.
 
 ## [0.8.0] - 2026-12-23
 

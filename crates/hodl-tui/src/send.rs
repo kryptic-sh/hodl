@@ -42,7 +42,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::keys;
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use hjkl_editor_tui::form::{FormPalette, draw_form};
 use hjkl_form::{
     CheckboxField, Field, FieldMeta, Form, FormMode, SelectField, SubmitField, TextFieldEditor,
@@ -65,8 +65,10 @@ use hodl_wallet::UnlockedWallet;
 
 use crate::active_chain::{ActiveChain, PreparedSend, SendOpts};
 use crate::broadcasts::{BroadcastOutcome, PendingBroadcast};
+use crate::events;
 use crate::format::{format_amount, parse_amount};
 use crate::help::{HelpAction, HelpOverlay};
+use crate::idle::IdleTimer;
 use crate::retry::{self, MAX_ATTEMPTS as MAX_SEND_ATTEMPTS};
 use crate::tofu_overlay::{TofuAction, TofuOverlay, trust_new};
 
@@ -138,6 +140,8 @@ fn custom_fee(chain: ChainId, tier: &str, typed: &str) -> std::result::Result<Op
 pub enum SendAction {
     Back,
     Quit,
+    /// The idle deadline passed.
+    Lock,
 }
 
 // ── Validators ─────────────────────────────────────────────────────────────
@@ -370,6 +374,8 @@ pub struct SendState {
     flash: Option<String>,
     /// The quote on screen replaces one that had grown old.
     requoted: bool,
+    /// How the last broadcast ended, for as long as this screen says so.
+    report: Option<String>,
     /// Stops the build thread when the screen is left, so it does not go on
     /// connecting. A broadcast has a flag of its own.
     cancel: CancelOnDrop,
@@ -425,6 +431,7 @@ impl SendState {
             book_picker: None,
             flash,
             requoted: false,
+            report: None,
             cancel: CancelOnDrop::default(),
         }
     }
@@ -568,6 +575,9 @@ impl SendState {
                 _ => Phase::Form,
             };
             self.flash = Some(unsaved.unwrap_or_else(|| format!("pin updated for {host}{retry}")));
+            if matches!(self.phase, Phase::Form) {
+                self.report = None;
+            }
         } else {
             self.phase = ended(warning.unwrap_or_else(|| "TOFU mismatch — see logs".into()));
         }
@@ -576,6 +586,12 @@ impl SendState {
     #[cfg(test)]
     pub(crate) fn set_broadcast(&mut self, broadcast: PendingBroadcast) {
         self.phase = Phase::Broadcasting(broadcast);
+    }
+
+    /// How a broadcast ended, if this screen still says so: for the caller to
+    /// tell once a lock takes the screen away.
+    pub fn take_report(&mut self) -> Option<String> {
+        self.report.take()
     }
 
     /// The broadcast in progress, for the caller to follow once this screen is
@@ -631,6 +647,7 @@ impl SendState {
                 };
                 let report = broadcast.report(outcome.as_ref());
                 let maybe_sent = broadcast.may_have_been_sent();
+                self.report = Some(report.clone());
                 self.phase = match outcome {
                     Some(BroadcastOutcome::Ok(txid)) => Phase::Result(txid),
                     Some(BroadcastOutcome::TofuMismatch {
@@ -721,6 +738,7 @@ impl SendState {
         // Nothing was sent: any other key goes back to the form.
         if matches!(self.phase, Phase::Error(_)) {
             self.phase = Phase::Form;
+            self.report = None;
         }
         None
     }
@@ -1203,6 +1221,7 @@ pub fn event_loop<B: Backend>(
     terminal: &mut Terminal<B>,
     state: &mut SendState,
     wallet: &UnlockedWallet,
+    idle: &mut IdleTimer,
 ) -> Result<SendAction>
 where
     B::Error: Send + Sync + 'static,
@@ -1214,9 +1233,14 @@ where
         // current before we render.
         if state.poll() && matches!(state.phase, Phase::Confirm { .. }) {
             // Keys typed before the confirm screen was up do not answer it.
-            while event::poll(Duration::ZERO)? {
-                event::read()?;
+            while events::poll(Duration::ZERO)? {
+                events::read()?;
             }
+        }
+
+        // After the poll, so that a broadcast that has ended is on record.
+        if idle.expired() {
+            return Ok(SendAction::Lock);
         }
 
         // Single render per iteration — covers both the timeout (spinner
@@ -1236,11 +1260,16 @@ where
             Duration::from_millis(250)
         };
 
-        if !event::poll(wait)? {
+        if !events::poll(wait)? {
             continue;
         }
 
-        match event::read()? {
+        let event = events::read()?;
+        // Before the key is looked at: a `y` read too late sends nothing.
+        if !idle.admits(&event) {
+            return Ok(SendAction::Lock);
+        }
+        match event {
             Event::Key(k) if k.kind == KeyEventKind::Press => {
                 if k.modifiers.contains(KeyModifiers::CONTROL)
                     && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('d'))
@@ -2382,6 +2411,44 @@ mod tests {
     fn press(state: &mut SendState, code: KeyCode) {
         let now = when_still(state);
         press_at(state, code, now);
+    }
+
+    /// The wallet of [`abandon_seed`].
+    fn abandon_wallet(dir: &std::path::Path) -> UnlockedWallet {
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon \
+                      abandon abandon abandon about";
+        let kdf = hodl_wallet::vault::KdfParams::testing();
+        let wallet = hodl_wallet::Wallet::create(dir, "w", phrase, "", b"pw", kdf).unwrap();
+        wallet.unlock(b"pw").unwrap()
+    }
+
+    /// Run the Send screen's own loop with a deadline of `timeout`.
+    fn run_screen(state: &mut SendState, timeout: Duration) -> Result<SendAction> {
+        let dir = tempfile::tempdir().unwrap();
+        let wallet = abandon_wallet(dir.path());
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        let mut idle = IdleTimer::new(timeout);
+        event_loop(&mut terminal, state, &wallet, &mut idle)
+    }
+
+    #[test]
+    fn a_built_send_locks_when_idle() {
+        let (mut state, seen, _data_root) = quoted();
+        let action = run_screen(&mut state, Duration::ZERO);
+        assert!(matches!(action, Ok(SendAction::Lock)), "{action:?}");
+        assert_eq!(broadcasts_asked(&seen), 0);
+    }
+
+    /// As after a suspend with the send on screen.
+    #[test]
+    fn a_y_read_after_the_deadline_sends_nothing() {
+        let (mut state, seen, _data_root) = quoted();
+        let y = Event::Key(KeyCode::Char('y').into());
+        events::push(Duration::from_millis(1500), y);
+        let action = run_screen(&mut state, Duration::from_secs(1));
+        assert!(matches!(action, Ok(SendAction::Lock)), "{action:?}");
+        assert!(matches!(state.phase, Phase::Confirm { .. }));
+        assert_eq!(broadcasts_asked(&seen), 0);
     }
 
     #[test]

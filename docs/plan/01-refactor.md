@@ -69,9 +69,9 @@ Leave: `onboarding::event_loop`, `lock::draw_locked`, `tofu_overlay::draw`,
 A `continue` ends a screen's arm before the rest of it. With one method per
 screen it becomes a `return`.
 
-- No frame is drawn first, so the next pass draws: the lock screen on
-  `AutoLocked` and `SwitchWallet`, the idle lock on Accounts, and Send with no
-  unlocked wallet.
+- No frame is drawn first, so the next pass draws: the idle lock (before any
+  screen's arm, and on a key read after the deadline), the lock screen on
+  `AutoLocked` and `SwitchWallet`, and Send with no unlocked wallet.
 - A frame is drawn first, and the arm's event handling and later redraw are
   skipped: the scan result, poll timeout, TOFU overlay and help overlay branches
   of Accounts and Addresses, and the poll timeout and help overlay branches of
@@ -170,10 +170,10 @@ For any later rename:
     `mk_validator` twice, the P2WPKH, P2PKH and P2SH scripts in both
     `electrum.rs` and `psbt.rs`.
 - Defaults repeated as literals: the idle timeout of 300 seconds (`LockConfig`,
-  `SettingsState::read_config`, `LockState`, `DEFAULT_IDLE_TIMEOUT`) and the gap
-  limit of 20 (`default_gap_limit`, `AccountState::start_load`,
-  `account::draw`). One constant each, `DEFAULT_IDLE_TIMEOUT_SECS` and
-  `DEFAULT_GAP_LIMIT`, in `hodl-config`.
+  `SettingsState::read_config`, `DEFAULT_IDLE_TIMEOUT`) and the gap limit of 20
+  (`default_gap_limit`, `AccountState::start_load`, `account::draw`). One
+  constant each, `DEFAULT_IDLE_TIMEOUT_SECS` and `DEFAULT_GAP_LIMIT`, in
+  `hodl-config`.
 - Stale comments: `default_chains` (`config.rs`) places `try_endpoints` in
   `electrum.rs`, and it is in `active_chain.rs`; `cashaddr.rs` says decoding is
   out of scope and has a decoder.
@@ -272,10 +272,10 @@ function, plus what is named here.
 
 13. **`App::run`** (two commits). One method per screen, then one TOFU and help
     overlay handler for Accounts and Addresses. It is cut before it moves,
-    because it is one function. It reads the real terminal, so no test drives
-    it; the comparison is the proof. Each `continue`, `?` and `do_lock` keeps
-    its effect (see "Where `App::run` skips a redraw"). List every difference
-    between the two overlay copies and keep it.
+    because it is one function. The tests that script its events cover the idle
+    lock only, so the comparison is the proof. Each `continue`, `?` and
+    `do_lock` keeps its effect (see "Where `App::run` skips a redraw"). List
+    every difference between the two overlay copies and keep it.
 14. **Move `app.rs`.** `app/accounts.rs`, `app/addresses.rs` (the screen
     methods) and `app/startup.rs` (`load_config`, `load_known_hosts`,
     `refuse_to_start`, `idle_timeout_from_config`). The address book and Receive

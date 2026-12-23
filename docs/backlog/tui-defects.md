@@ -10,8 +10,6 @@ All in `crates/hodl-tui/src`, found by reading; none reproduced by running hodl.
   while `fee_target_blocks` falls back to Normal.
 - `draw_add_form` (`address_book.rs`) draws the hint in the same row as the
   flash message, so why a contact was refused cannot be read.
-- `AccountState::pick_receive` (`account.rs`) connects to a server on the UI
-  thread, with no spinner, and does nothing at all when that fails.
 - On the Send screen `Ctrl+C` goes back to Accounts instead of quitting, though
   its help says "Quit" (the `SendAction` match in `app.rs`).
 - `format_token` (`format.rs`) computes `10u128.pow(decimals)`: a configured

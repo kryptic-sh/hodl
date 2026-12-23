@@ -28,11 +28,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::keys;
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use hjkl_form::{Field, FieldMeta, Form, FormMode, TextFieldEditor};
 use hjkl_picker::{PickerAction, PickerEvent, PickerLogic};
 use ratatui::Terminal;
@@ -47,7 +47,10 @@ use hodl_wallet::{UnlockedWallet, Wallet, storage::list_wallets};
 #[cfg(feature = "keyring")]
 use hodl_wallet::{WalletMeta, keyring as wallet_keyring};
 
+use crate::app::DEFAULT_IDLE_TIMEOUT;
+use crate::events;
 use crate::help::{HelpAction, HelpOverlay};
+use crate::idle::IdleTimer;
 
 /// Outcome reported back to the caller.
 #[derive(Debug)]
@@ -70,7 +73,7 @@ where
     B::Error: Send + Sync + 'static,
 {
     let mut state = LockState::new();
-    state.idle_timeout = idle_timeout;
+    state.idle.set_timeout(idle_timeout);
     let mut help_overlay: Option<HelpOverlay> = None;
 
     // ── Keyring auto-unlock ───────────────────────────────────────────────
@@ -105,8 +108,8 @@ where
 
     loop {
         // ── Poll pending unlock ───────────────────────────────────────────
-        if let Some(rx) = &state.pending_unlock {
-            match rx.try_recv() {
+        if let Some(polled) = state.poll_unlock() {
+            match polled {
                 Ok(Ok(unlocked)) => {
                     state.pending_unlock = None;
                     // Self-recovery: if keyring is enabled but the auto-unlock
@@ -158,13 +161,6 @@ where
             }
         })?;
 
-        // ── Idle auto-lock ────────────────────────────────────────────────
-        if state.last_activity.elapsed() >= idle_timeout {
-            state.last_activity = Instant::now();
-            state.message = Some(("auto-locked (idle)".into(), MessageKind::Info));
-            continue;
-        }
-
         // ── Event polling ─────────────────────────────────────────────────
         // Use a short 80 ms timeout while the spinner is running so animation
         // stays smooth; fall back to 250 ms when idle to save CPU.
@@ -174,11 +170,17 @@ where
             Duration::from_millis(250)
         };
 
-        if !event::poll(wait)? {
+        if !events::poll(wait)? {
             continue;
         }
 
-        match event::read()? {
+        let event = events::read()?;
+        // A key read too late is not to submit what was typed before.
+        if !state.idle.admits(&event) {
+            state.lock_idle();
+            continue;
+        }
+        match event {
             Event::Key(k) if k.kind == KeyEventKind::Press => {
                 // Ignore ALL keypresses while an unlock is in flight.
                 // argon2id is uninterruptible; queuing another submit would
@@ -186,8 +188,6 @@ where
                 if state.pending_unlock.is_some() {
                     continue;
                 }
-
-                state.last_activity = Instant::now();
 
                 // Overlay absorbs all keys when open.
                 if let Some(ref mut overlay) = help_overlay {
@@ -224,10 +224,9 @@ pub(crate) struct LockState {
     /// Single-field form — the TextFieldEditor at index 0 holds the password.
     form: Form,
     message: Option<(String, MessageKind)>,
-    pub(crate) last_activity: Instant,
-    /// Idle timeout — used to render a countdown hint so the user isn't
-    /// surprised when the auto-lock fires. Set by `event_loop`.
-    idle_timeout: Duration,
+    /// When what was typed is forgotten for want of a key, its timeout set by
+    /// `event_loop`. The countdown hint is drawn from it.
+    idle: IdleTimer,
     /// Wallet switcher picker overlay. `None` when closed.
     picker: Option<hjkl_picker::Picker>,
     /// In-flight unlock attempt channel. `Some` while argon2id is running.
@@ -254,8 +253,7 @@ impl LockState {
         Self {
             form: make_password_form(),
             message: None,
-            last_activity: Instant::now(),
-            idle_timeout: Duration::from_secs(300),
+            idle: IdleTimer::new(DEFAULT_IDLE_TIMEOUT),
             picker: None,
             pending_unlock: None,
             pending_unlock_pw: None,
@@ -307,6 +305,31 @@ impl LockState {
 
         self.pending_unlock = Some(rx);
         self.message = None;
+    }
+
+    /// The idle auto-lock, and then what the unlock in flight has come to, if
+    /// there is one. In that order: past the deadline it is dropped unread, as
+    /// a key read then is, for the KDF may have ended while the computer slept.
+    fn poll_unlock(
+        &mut self,
+    ) -> Option<std::result::Result<Result<UnlockedWallet>, mpsc::TryRecvError>> {
+        if self.idle.expired() {
+            self.lock_idle();
+        }
+        self.pending_unlock.as_ref().map(Receiver::try_recv)
+    }
+
+    /// The idle deadline has passed: forget what was typed or submitted and go
+    /// back to Normal mode, so that whoever comes by cannot submit it.
+    fn lock_idle(&mut self) {
+        self.pending_unlock = None;
+        if let Some(mut pw) = self.pending_unlock_pw.take() {
+            pw.zeroize();
+        }
+        self.wipe_field();
+        self.form = make_password_form();
+        self.message = Some(("auto-locked (idle)".into(), MessageKind::Info));
+        self.idle.restart();
     }
 
     /// Rebuild the form field to an empty state, zeroizing any backing memory.
@@ -562,9 +585,7 @@ fn draw_locked(f: &mut ratatui::Frame, area: Rect, state: &mut LockState) {
     .alignment(Alignment::Center);
     f.render_widget(hint, hint_chunks[0]);
 
-    let elapsed = state.last_activity.elapsed();
-    let remaining = state.idle_timeout.saturating_sub(elapsed);
-    let secs = remaining.as_secs();
+    let secs = state.idle.remaining().as_secs();
     let countdown_text = if secs >= 60 {
         format!("auto-lock in {}m {:02}s", secs / 60, secs % 60)
     } else {
@@ -677,6 +698,66 @@ mod tests {
             state.form.handle_input(ki(c));
         }
         state.form.handle_input(special(Key::Esc));
+    }
+
+    /// Run the lock screen over `events` with a deadline of half a second, and
+    /// return what it showed last.
+    fn lock_screen_after(events: Vec<(Duration, Event)>) -> String {
+        let dir = TempDir::new().unwrap();
+        let wallet = test_wallet(&dir);
+        for (after, event) in events {
+            events::push(after, event);
+        }
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        let timeout = Duration::from_millis(500);
+        // Ends as the script does.
+        assert!(event_loop(&mut terminal, &wallet, timeout, dir.path()).is_err());
+        let buffer = terminal.backend().buffer();
+        buffer.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    /// Insert mode and two characters of a password, then `last` after the
+    /// deadline and one more event to draw by.
+    fn half_typed_then(last: Event) -> Vec<(Duration, Event)> {
+        let key = |c| Event::Key(KeyCode::Char(c).into());
+        let now = Duration::ZERO;
+        vec![
+            (now, key('i')),
+            (now, key('a')),
+            (now, key('b')),
+            (Duration::from_secs(1), last),
+            (now, Event::Resize(80, 30)),
+        ]
+    }
+
+    #[test]
+    fn an_idle_lock_screen_forgets_what_was_typed() {
+        let shown = lock_screen_after(half_typed_then(Event::Resize(80, 30)));
+        assert!(shown.contains("auto-locked (idle)"), "{shown}");
+        assert!(!shown.contains('*'), "{shown}");
+        assert!(!shown.contains("INSERT"), "{shown}");
+    }
+
+    /// As after a suspend with a password half typed.
+    #[test]
+    fn an_enter_read_after_the_deadline_submits_nothing() {
+        let enter = Event::Key(KeyCode::Enter.into());
+        let shown = lock_screen_after(half_typed_then(enter));
+        assert!(shown.contains("auto-locked (idle)"), "{shown}");
+        assert!(!shown.contains('*'), "{shown}");
+    }
+
+    #[test]
+    fn an_unlock_that_ends_past_the_deadline_is_dropped() {
+        let mut state = LockState::new();
+        let (tx, rx) = mpsc::channel();
+        tx.send(Err(anyhow::anyhow!("ended while asleep"))).unwrap();
+        state.pending_unlock = Some(rx);
+        state.pending_unlock_pw = Some(b"pw".to_vec());
+        state.idle.set_timeout(Duration::ZERO);
+        assert!(state.poll_unlock().is_none());
+        assert!(state.pending_unlock.is_none());
+        assert!(state.pending_unlock_pw.is_none());
     }
 
     #[test]
