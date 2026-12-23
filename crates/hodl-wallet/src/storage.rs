@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{Result, WalletError};
+use crate::private;
 
 /// Default data root: `$XDG_DATA_HOME/hodl/`.
 ///
@@ -25,10 +26,9 @@ pub fn vault_path(data_root: &Path, name: &str) -> PathBuf {
     wallets_dir(data_root).join(format!("{name}.vault"))
 }
 
-/// Ensure `wallets/` exists.
+/// Ensure `wallets/` exists, the user's alone where this makes it.
 pub fn ensure_wallets_dir(data_root: &Path) -> Result<()> {
-    let dir = wallets_dir(data_root);
-    std::fs::create_dir_all(&dir)?;
+    private::create_dir_all(&wallets_dir(data_root))?;
     Ok(())
 }
 

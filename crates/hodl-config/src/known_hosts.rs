@@ -134,11 +134,11 @@ fn lock(data_root: &Path) -> Result<File, ConfigError> {
     let path = data_root.join("known_hosts.lock");
     std::fs::create_dir_all(data_root)
         .and_then(|()| {
-            let file = OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(&path)?;
+            let mut options = OpenOptions::new();
+            options.create(true).truncate(false).write(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let file = options.open(&path)?;
             file.lock()?;
             Ok(file)
         })
@@ -172,6 +172,18 @@ mod tests {
         assert_eq!(loaded.entries.len(), 2);
         assert_eq!(loaded.get("electrum.example.com:50002"), Some("aabbcc"));
         assert_eq!(loaded.get("electrum2.example.com:50002"), Some("ddeeff"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_lock_file_is_the_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let mut kh = KnownHosts::default();
+        kh.pin(tmp.path(), "a:1", "aa", false).unwrap();
+        let lock = std::fs::metadata(tmp.path().join("known_hosts.lock")).unwrap();
+        assert_eq!(lock.permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

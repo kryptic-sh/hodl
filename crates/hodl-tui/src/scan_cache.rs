@@ -29,6 +29,7 @@ use std::sync::Arc;
 use hodl_chain_bitcoin::WalletScan;
 use hodl_core::ChainId;
 use hodl_wallet::cache as wallet_cache;
+use hodl_wallet::private;
 use tracing::{debug, warn};
 use zeroize::Zeroize;
 
@@ -161,14 +162,11 @@ impl ScanCache {
     }
 
     fn write_to_disk(&self, chain: ChainId, scan: &WalletScan) -> Result<(), CacheError> {
-        std::fs::create_dir_all(&self.dir)?;
+        private::create_dir_all(&self.dir)?;
         let toml_str = toml::to_string(scan).map_err(|e| CacheError::Serde(e.to_string()))?;
         let blob = wallet_cache::encrypt(toml_str.as_bytes(), &self.key)
             .map_err(|e| CacheError::Crypto(e.to_string()))?;
-        let path = self.path_for(chain);
-        let tmp = path.with_extension("cache.tmp");
-        std::fs::write(&tmp, &blob)?;
-        std::fs::rename(&tmp, &path)?;
+        private::replace(&self.path_for(chain), &blob)?;
         Ok(())
     }
 
@@ -270,6 +268,21 @@ mod tests {
         let got = c2.get(ChainId::Bitcoin).expect("hydrated");
         assert_eq!(got.total.confirmed, 12_345);
         assert_eq!(got.used.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cached_scan_is_the_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let mut c = ScanCache::open(tmp.path(), "w", [3u8; 32]);
+        c.put(ChainId::Bitcoin, sample_scan());
+
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&tmp.path().join("cache")), 0o700);
+        assert_eq!(mode(&c.dir), 0o700);
+        assert_eq!(mode(&c.path_for(ChainId::Bitcoin)), 0o600);
     }
 
     /// A `nav.cache` left by an older NavCoin install must not hydrate as

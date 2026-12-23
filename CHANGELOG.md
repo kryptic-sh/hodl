@@ -86,6 +86,26 @@ and this project adheres to
   of it. If you no longer have the words, send the funds away before you delete
   the vault. If somebody else may have had such a file, send the funds to a new
   wallet.
+- On Linux and macOS, what hodl keeps in its data directory is yours alone:
+  vaults, wallet metadata, `hodl.log`, scan caches and the lock file of
+  `known_hosts.toml` are made with mode 0600, and the directories with 0700.
+  They took their mode from the umask, which usually let other users of the
+  computer read them, a vault included. What is there already is narrowed at
+  start, as are `known_hosts.toml`, `config.toml` (which may hold an RPC key)
+  and `address_book.toml` as 0.7.1 and earlier left them. Only files with hodl's
+  names are touched, `wallets/` and `cache/` keep their mode when they hold
+  anything else, as a directory you name with `--data-dir` always does, and a
+  symlink is left as it is, with a warning in `hodl.log`. Copies and backups
+  made before keep the old one: narrow or delete them. If another user may have
+  read a vault and its password is weak, send the funds to a new wallet: a new
+  password does not change a copy already made.
+- A vault is on the disk before hodl reports it made, where a power cut could
+  lose it, and one that another hodl made under the same name in the meantime is
+  no longer overwritten. A temporary copy of a vault (`.tmp`) left in `wallets/`
+  by a write that was cut short is removed at start when it is the same as the
+  vault, byte for byte. Any other is kept and named on the lock screen and in
+  `hodl.log`: it may be a vault you have nowhere else, so check that before you
+  delete it.
 - The lock screen forgets a half-typed password after the idle time. It said it
   had locked and left the password in the field.
 - Create and Restore hide the mnemonic after the idle time, until a key is

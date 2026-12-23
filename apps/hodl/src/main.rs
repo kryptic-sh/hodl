@@ -11,9 +11,9 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-use hodl_wallet::storage;
 #[cfg(feature = "keyring")]
 use hodl_wallet::{WalletMeta, keyring as wallet_keyring};
+use hodl_wallet::{private, storage};
 
 /// ASCII-art banner. Single source of truth lives at
 /// `crates/hodl-tui/src/splash/art.txt` — also embedded by
@@ -192,6 +192,15 @@ fn main() -> Result<()> {
     };
 
     init_logging(&data_root)?;
+    for (path, e) in private::remove_stale_copies(&data_root) {
+        tracing::warn!(path = %path.display(), "a leftover copy of a vault was not removed: {e}");
+    }
+    // The default directory is hodl's own; one the user named keeps its mode.
+    let mut still_open = private::restrict(&data_root, cli.data_dir.is_none());
+    still_open.extend(hodl_tui::restrict_config_files(&data_root));
+    for (path, e) in still_open {
+        tracing::warn!(path = %path.display(), "cannot close this to other users: {e}");
+    }
 
     match cli.cmd.unwrap_or(Cmd::Unlock {
         name: "default".into(),
@@ -267,13 +276,11 @@ fn confirm_keyring_remove(name: &str) -> Result<bool> {
 ///   the file is the only sink.
 /// - Filter defaults to `info,hodl*=debug`; honor `RUST_LOG` if set.
 fn init_logging(data_root: &Path) -> Result<()> {
-    std::fs::create_dir_all(data_root)
+    private::create_dir_all(data_root)
         .with_context(|| format!("create data dir {}", data_root.display()))?;
 
     let log_path = data_root.join("hodl.log");
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
+    let file = private::options(OpenOptions::new().create(true).append(true))
         .open(&log_path)
         .with_context(|| format!("open log file {}", log_path.display()))?;
 

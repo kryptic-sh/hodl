@@ -11,11 +11,13 @@ pub mod error;
 pub mod keyring;
 pub mod meta;
 pub mod mnemonic;
+pub mod private;
 pub mod storage;
 pub mod vault;
 
 pub use meta::WalletMeta;
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use zeroize::ZeroizeOnDrop;
@@ -54,10 +56,13 @@ impl Wallet {
 
         let pt = VaultPlaintext::new(seed.as_bytes().to_vec());
         let blob = vault::encrypt(&pt, password, kdf)?;
-        // Atomic-ish write: write to tmp + rename within the same dir.
-        let tmp = path.with_extension("vault.tmp");
-        std::fs::write(&tmp, &blob)?;
-        std::fs::rename(&tmp, &path)?;
+        // Another hodl may have made one since the look above.
+        private::create(&path, &blob).map_err(|e| match e.kind() {
+            ErrorKind::AlreadyExists if path.exists() => {
+                WalletError::VaultExists(path.display().to_string())
+            }
+            _ => e.into(),
+        })?;
 
         Ok(Wallet {
             name: name.to_string(),
@@ -192,6 +197,40 @@ mod tests {
             WalletError::VaultExists(_) => {}
             other => panic!("expected VaultExists, got {other:?}"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_vault_and_its_directories_are_the_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("data");
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let w = Wallet::create(&root, "n", phrase, "", b"pw", KdfParams::testing()).unwrap();
+        WalletMeta::default().save(&root, "n").unwrap();
+
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let wallets = storage::wallets_dir(&root);
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&wallets), 0o700);
+        assert_eq!(mode(&w.vault_path), 0o600);
+        assert_eq!(mode(&meta::meta_path(&root, "n")), 0o600);
+        // The vault and the meta file, and no temporary one.
+        assert_eq!(std::fs::read_dir(&wallets).unwrap().count(), 2);
+    }
+
+    /// As when another hodl makes the vault while this one is busy with the KDF.
+    #[test]
+    fn a_vault_made_in_between_is_not_overwritten() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("n.vault");
+        private::create(&path, b"first").unwrap();
+
+        let err = private::create(&path, b"second").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test]

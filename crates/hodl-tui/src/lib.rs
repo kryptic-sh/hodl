@@ -26,7 +26,7 @@ pub mod settings;
 pub mod splash;
 pub mod tofu_overlay;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -35,6 +35,8 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
+use hodl_config::{AddressBook, Config};
+use hodl_wallet::private;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
@@ -78,6 +80,16 @@ pub fn run_create(data_root: PathBuf, wallet_name: String, use_keyring: bool) ->
 /// effect.
 pub fn run_restore(data_root: PathBuf, wallet_name: String, use_keyring: bool) -> Result<()> {
     run_app(app::App::new_restore(data_root, wallet_name, use_keyring)?)
+}
+
+/// Close the settings and the address book, which are not in the data
+/// directory, to other users: hodl 0.7.1 and earlier left them open, and a
+/// server's URL can hold an API key. Returns what was not closed.
+pub fn restrict_config_files(data_root: &Path) -> Vec<(PathBuf, std::io::Error)> {
+    // Where they are read from when no config directory is known.
+    let config = Config::default_path().unwrap_or_else(|_| data_root.join("config.toml"));
+    let book = AddressBook::default_path().unwrap_or_else(|_| data_root.join("address_book.toml"));
+    private::restrict_files(&[config, book])
 }
 
 /// Stub kept for the bin's existing call shape.

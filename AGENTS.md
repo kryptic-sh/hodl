@@ -419,9 +419,11 @@ tests and those flags.
 ### Traps
 
 - `default-members` is `apps/hodl` alone: pass `--workspace` to cargo.
-- No code is gated by OS. The `keyring` feature (`hodl`, `hodl-tui`,
-  `hodl-wallet`) is off in every default and release build: CI lints it on Linux
-  only and never tests it. See
+- Little code is gated by OS: file modes (`hodl-wallet`'s `private` module,
+  `write_atomic`, the `known_hosts` lock) and their tests are `cfg(unix)`, so
+  the Windows job does not build them.
+- The `keyring` feature (`hodl`, `hodl-tui`, `hodl-wallet`) is off in every
+  default and release build: CI lints it on Linux only and never tests it. See
   [the backlog item](docs/backlog/keyring-support.md) before touching it.
 - `rustfmt.toml` names edition 2021 while the workspace is on 2024: format with
   `cargo fmt`, or pass `--edition 2024` to `rustfmt`.
@@ -429,5 +431,5 @@ tests and those flags.
   not create or read the data directory.
 - hodl defines no environment variables of its own.
 - Config keys are `snake_case`; chain ids and enum values are kebab-case
-  (`bsc-mainnet`). A config that fails to parse is replaced by the defaults
-  without a message, so a new field needs `#[serde(default)]`.
+  (`bsc-mainnet`). A config that does not load, an unknown key included, stops
+  the start (`refuse_to_start`), so a new field needs `#[serde(default)]`.

@@ -43,7 +43,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use zeroize::Zeroize;
 
-use hodl_wallet::{UnlockedWallet, Wallet, storage::list_wallets};
+use hodl_wallet::{UnlockedWallet, Wallet, private, storage::list_wallets};
 #[cfg(feature = "keyring")]
 use hodl_wallet::{WalletMeta, keyring as wallet_keyring};
 
@@ -74,6 +74,7 @@ where
 {
     let mut state = LockState::new();
     state.idle.set_timeout(idle_timeout);
+    state.leftover = leftover_copy(data_root);
     let mut help_overlay: Option<HelpOverlay> = None;
 
     // ── Keyring auto-unlock ───────────────────────────────────────────────
@@ -239,6 +240,8 @@ pub(crate) struct LockState {
     /// didn't fire (entry was wiped), we re-store after manual success.
     /// Zeroized on every exit path (success, error, drop).
     pending_unlock_pw: Option<Vec<u8>>,
+    /// A line on a copy of a vault that was not removed.
+    leftover: Option<String>,
 }
 
 fn make_password_form() -> Form {
@@ -257,6 +260,7 @@ impl LockState {
             picker: None,
             pending_unlock: None,
             pending_unlock_pw: None,
+            leftover: None,
         }
     }
 
@@ -372,6 +376,23 @@ impl Drop for LockState {
             pw.zeroize();
         }
     }
+}
+
+/// A line naming a copy of a vault that stays in `wallets/`, for a user who
+/// does not read the log, where main says why.
+fn leftover_copy(data_root: &Path) -> Option<String> {
+    let mut left = private::remove_stale_copies(data_root)
+        .into_iter()
+        .filter_map(|(path, _)| {
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            name.ends_with(".tmp").then_some(name)
+        });
+    let first = left.next()?;
+    let more = match left.count() {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    Some(format!("kept in wallets/: {first}{more} (see hodl.log)"))
 }
 
 /// The wallets on disk, or `None` after showing why they cannot be listed.
@@ -572,6 +593,21 @@ fn draw_locked(f: &mut ratatui::Frame, area: Rect, state: &mut LockState) {
         f.render_widget(p, chunks[2]);
     }
 
+    if let Some(leftover) = &state.leftover {
+        // Under the message.
+        let row = Rect {
+            y: chunks[2].y.saturating_add(1),
+            height: 1,
+            ..chunks[2]
+        };
+        let line = Line::from(Span::styled(
+            leftover.as_str(),
+            Style::default().fg(Color::Yellow),
+        ));
+        let p = Paragraph::new(line).alignment(Alignment::Center);
+        f.render_widget(p, row.intersection(chunks[2]));
+    }
+
     // Two stacked hint lines — keybinds on top, idle countdown below.
     let hint_chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -758,6 +794,21 @@ mod tests {
         assert!(state.poll_unlock().is_none());
         assert!(state.pending_unlock.is_none());
         assert!(state.pending_unlock_pw.is_none());
+    }
+
+    #[test]
+    fn a_leftover_copy_of_a_vault_is_named_on_the_lock_screen() {
+        let dir = TempDir::new().unwrap();
+        let wallet = test_wallet(&dir);
+        let copy = dir.path().join("wallets").join("test.vault.1.0.tmp");
+        std::fs::write(&copy, b"another vault").unwrap();
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        let timeout = Duration::from_secs(60);
+        // Ends as the script does, which is empty.
+        assert!(event_loop(&mut terminal, &wallet, timeout, dir.path()).is_err());
+        let buffer = terminal.backend().buffer();
+        let shown: String = buffer.content().iter().map(|c| c.symbol()).collect();
+        assert!(shown.contains("test.vault.1.0.tmp"), "{shown}");
     }
 
     #[test]

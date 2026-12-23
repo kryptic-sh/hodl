@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{Result, WalletError};
-use crate::storage;
+use crate::{private, storage};
 
 /// Persisted metadata stored alongside each vault file.
 ///
@@ -39,7 +39,7 @@ impl WalletMeta {
         storage::ensure_wallets_dir(data_root)?;
         let path = meta_path(data_root, name);
         let raw = toml::to_string_pretty(self).map_err(|e| WalletError::Serde(e.to_string()))?;
-        std::fs::write(&path, raw)?;
+        private::replace(&path, raw.as_bytes())?;
         Ok(())
     }
 }
