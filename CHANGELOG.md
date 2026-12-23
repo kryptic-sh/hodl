@@ -138,6 +138,8 @@ and this project adheres to
   left only a line in the log. If the change is expected, remove the server's
   line from `known_hosts.toml` and restart; if not, someone may be intercepting
   the connection.
+- hodl wipes its own copies of a typed vault password, BIP-39 passphrase and
+  recovery words once it has used them. Some were freed as they were.
 
 ## [0.8.0] - 2026-12-23
 

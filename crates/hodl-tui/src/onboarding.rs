@@ -2,9 +2,11 @@
 //!
 //! Both flows are `hjkl_form::Form` dialogs. After a successful Create
 //! submit the mnemonic is shown on a confirmation pane ("write this down");
-//! pressing Enter there gates the final vault persist. All sensitive field
-//! text is zeroized on submit regardless of outcome. Every text field holds a
+//! pressing Enter there gates the final vault persist. Every text field holds a
 //! secret and is drawn masked, until a key shows the one being filled.
+//!
+//! A submit that gets as far as the wallet empties the secret fields, and the
+//! copies hodl takes of their text are wiped on drop.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -23,7 +25,7 @@ use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use hodl_wallet::Wallet;
 use hodl_wallet::mnemonic::{self, WordCount};
@@ -34,7 +36,7 @@ use hodl_wallet::{WalletMeta, keyring as wallet_keyring};
 use crate::events;
 use crate::help::{HelpAction, HelpOverlay};
 use crate::idle::IdleTimer;
-use crate::secret_form::{self, REVEAL_KEY, REVEAL_KEY_NAME, Scroll};
+use crate::secret_form::{self, REVEAL_KEY, REVEAL_KEY_NAME, Scroll, secret_text};
 
 /// Result of onboarding — either a ready wallet or a user quit.
 #[derive(Debug)]
@@ -293,10 +295,11 @@ impl OnboardingState {
         }
     }
 
-    fn field_text(&self, idx: usize) -> String {
+    /// The text of a field, in a buffer that is wiped on drop.
+    fn field_text(&self, idx: usize) -> Zeroizing<String> {
         match self.form.fields.get(idx) {
-            Some(Field::SingleLineText(f)) | Some(Field::MultiLineText(f)) => f.text(),
-            _ => String::new(),
+            Some(Field::SingleLineText(f)) | Some(Field::MultiLineText(f)) => secret_text(f),
+            _ => Zeroizing::default(),
         }
     }
 
@@ -327,11 +330,10 @@ impl OnboardingState {
     /// Whether the vault password may be used, for Create and Restore alike:
     /// not empty, and typed the same twice. Says why not in the message.
     fn password_accepted(&mut self, password: usize, confirm: usize) -> bool {
-        let password = Zeroizing::new(self.field_text(password));
-        let confirm = Zeroizing::new(self.field_text(confirm));
-        let problem = if password.is_empty() {
+        let typed = self.field_text(password);
+        let problem = if typed.is_empty() {
             "password cannot be empty"
-        } else if *password != *confirm {
+        } else if *typed != *self.field_text(confirm) {
             "passwords do not match"
         } else {
             return true;
@@ -343,9 +345,7 @@ impl OnboardingState {
     /// Run the create submit: check the passphrase and the password, generate
     /// the mnemonic, move to the confirmation pane.
     fn try_create_submit(&mut self) -> Option<OnboardingOutcome> {
-        if *Zeroizing::new(self.field_text(CREATE_PASSPHRASE))
-            != *Zeroizing::new(self.field_text(CREATE_PASSPHRASE_CONFIRM))
-        {
+        if *self.field_text(CREATE_PASSPHRASE) != *self.field_text(CREATE_PASSPHRASE_CONFIRM) {
             self.message = Some(("passphrases do not match".into(), true));
             return None;
         }
@@ -372,8 +372,8 @@ impl OnboardingState {
 
     /// Persist the wallet after confirmation gate.
     fn finalize_create(&mut self, phrase: &str) -> Option<OnboardingOutcome> {
-        let mut passphrase = self.field_text(CREATE_PASSPHRASE);
-        let mut pw = self.field_text(CREATE_PASSWORD);
+        let passphrase = self.field_text(CREATE_PASSPHRASE);
+        let pw = self.field_text(CREATE_PASSWORD);
 
         let result = Wallet::create(
             &self.data_root,
@@ -384,7 +384,6 @@ impl OnboardingState {
             KdfParams::default(),
         );
 
-        // Store keyring + meta BEFORE zeroizing pw.
         #[cfg(feature = "keyring")]
         {
             if result.is_ok() && self.keyring_requested() {
@@ -399,8 +398,6 @@ impl OnboardingState {
             }
         }
 
-        passphrase.zeroize();
-        pw.zeroize();
         self.wipe_sensitive_fields_create();
 
         match result {
@@ -418,13 +415,11 @@ impl OnboardingState {
             return None;
         }
         let phrase = self.field_text(RESTORE_MNEMONIC);
-        let mut passphrase = self.field_text(RESTORE_PASSPHRASE);
-        let mut pw = self.field_text(RESTORE_PASSWORD);
+        let passphrase = self.field_text(RESTORE_PASSPHRASE);
+        let pw = self.field_text(RESTORE_PASSWORD);
 
         if let Err(e) = validate_mnemonic(&phrase) {
             self.message = Some((e, true));
-            passphrase.zeroize();
-            pw.zeroize();
             return None;
         }
 
@@ -437,7 +432,6 @@ impl OnboardingState {
             KdfParams::default(),
         );
 
-        // Store keyring + meta BEFORE zeroizing pw.
         #[cfg(feature = "keyring")]
         {
             if result.is_ok() && self.keyring_requested() {
@@ -452,8 +446,6 @@ impl OnboardingState {
             }
         }
 
-        passphrase.zeroize();
-        pw.zeroize();
         self.wipe_sensitive_fields_restore();
 
         match result {
@@ -465,6 +457,7 @@ impl OnboardingState {
         }
     }
 
+    /// Empty the secret fields.
     fn wipe_sensitive_fields_create(&mut self) {
         for idx in [
             CREATE_PASSPHRASE,
@@ -478,6 +471,7 @@ impl OnboardingState {
         }
     }
 
+    /// Empty the secret fields.
     fn wipe_sensitive_fields_restore(&mut self) {
         for idx in [
             RESTORE_MNEMONIC,
@@ -860,7 +854,7 @@ mod tests {
         let shown = onboarding_after(&mut state, idle_a_while());
         assert!(shown.contains("press any key"), "{shown}");
         assert!(!shown.contains("zebra"), "{shown}");
-        assert_eq!(state.field_text(RESTORE_MNEMONIC), "zebra zebra zebra");
+        assert_eq!(*state.field_text(RESTORE_MNEMONIC), "zebra zebra zebra");
     }
 
     /// Put `text` into the text field at `idx`.

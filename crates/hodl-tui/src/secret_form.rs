@@ -1,6 +1,6 @@
-//! Drawing forms that hold secrets: a text field shows a `*` for each character
-//! unless it is asked to show them. hodl draws these itself because
-//! `hjkl_editor_tui::form` has no masked field.
+//! Forms that hold secrets: reading a field's text, and drawing it, a `*` for
+//! each character unless it is asked to show them. hodl draws these itself
+//! because `hjkl_editor_tui::form` has no masked field.
 
 use crossterm::event::KeyCode;
 use hjkl_form::{Field, Form, FormMode, TextFieldEditor};
@@ -21,6 +21,19 @@ pub(crate) const REVEAL_KEY_NAME: &str = "F2";
 pub(crate) struct Scroll {
     row: usize,
     col: usize,
+}
+
+/// The text of `field` as its `text()` gives it, read straight into one buffer
+/// that is wiped on drop.
+pub(crate) fn secret_text(field: &TextFieldEditor) -> Zeroizing<String> {
+    // Shares the editor's text rather than copying it.
+    let rope = field.buffer().rope();
+    // Sized at once: growing it would leave copies behind.
+    let mut text = Zeroizing::new(String::with_capacity(rope.len_bytes()));
+    // A single-line field submits its first line alone.
+    let single = field.rows <= 1;
+    text.extend(rope.chars().take_while(|&c| !(single && c == '\n')));
+    text
 }
 
 /// Draw the text of `field` into `area`, a `*` for each character unless
@@ -238,11 +251,25 @@ pub(crate) fn draw_form(
 #[cfg(test)]
 mod tests {
     use hjkl_form::{FieldMeta, Input, Key};
+    use zeroize::ZeroizeOnDrop;
 
     use super::*;
 
     fn row(buf: &Buffer, y: u16) -> String {
         (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+    }
+
+    #[test]
+    fn a_secret_is_read_as_the_field_would_submit_it() {
+        fn wipes<T: ZeroizeOnDrop>(_: &T) {}
+        for (rows, expected) in [(1, "one"), (3, "one\ntwo")] {
+            let mut field = TextFieldEditor::with_meta(FieldMeta::new("field"), rows);
+            field.set_text("one\ntwo");
+            let text = secret_text(&field);
+            wipes(&text);
+            assert_eq!(*text, expected);
+            assert_eq!(*text, field.text());
+        }
     }
 
     #[test]

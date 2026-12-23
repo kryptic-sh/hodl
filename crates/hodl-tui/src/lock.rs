@@ -40,7 +40,7 @@ use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use hodl_wallet::{UnlockedWallet, Wallet, private, storage::list_wallets};
 #[cfg(feature = "keyring")]
@@ -50,7 +50,7 @@ use crate::app::DEFAULT_IDLE_TIMEOUT;
 use crate::events;
 use crate::help::{HelpAction, HelpOverlay};
 use crate::idle::IdleTimer;
-use crate::secret_form::{Scroll, draw_secret};
+use crate::secret_form::{Scroll, draw_secret, secret_text};
 
 /// Outcome reported back to the caller.
 #[derive(Debug)]
@@ -91,9 +91,8 @@ where
         if meta.keyring
             && let Ok(Some(pw_str)) = wallet_keyring::load_password(&wallet.name)
         {
-            let mut pw_bytes = pw_str.into_bytes();
+            let pw_bytes = Zeroizing::new(pw_str.into_bytes());
             let unlock_result = wallet.unlock(&pw_bytes);
-            pw_bytes.zeroize();
             if let Ok(unlocked) = unlock_result {
                 return Ok(Outcome::Unlocked(unlocked));
             }
@@ -277,22 +276,28 @@ impl LockState {
         ]
     }
 
+    /// What is in the password field.
+    fn typed_password(&self) -> Zeroizing<String> {
+        match self.form.fields.first() {
+            Some(Field::SingleLineText(f)) => secret_text(f),
+            _ => Zeroizing::default(),
+        }
+    }
+
     /// Spawn the unlock attempt on a background thread and store the receiver
     /// so the event loop can poll for the result. The password bytes are moved
-    /// into the thread; the field is wiped immediately after extraction.
+    /// into the thread; the field is emptied as soon as they are read.
     fn start_unlock(&mut self, wallet: &Wallet) {
-        let pw_text = match self.form.fields.first() {
-            Some(Field::SingleLineText(f)) => f.text(),
-            _ => String::new(),
-        };
-        let pw_bytes: Vec<u8> = pw_text.into_bytes();
+        let mut pw_text = self.typed_password();
+        // The same buffer, so no second copy of it.
+        let pw_bytes = Zeroizing::new(std::mem::take(&mut *pw_text).into_bytes());
         self.wipe_field();
 
         // With the `keyring` feature, keep a copy for self-recovery: if
         // meta.keyring is true but the auto-unlock didn't fire (entry wiped),
         // re-store after success.
         // Zeroized in the poll arm (success) and on drop (error / quit).
-        self.pending_unlock_pw = cfg!(feature = "keyring").then(|| pw_bytes.clone());
+        self.pending_unlock_pw = cfg!(feature = "keyring").then(|| pw_bytes.to_vec());
 
         // Clone the Wallet handle — it only holds a name + PathBuf, no secrets.
         let wallet_clone = wallet.clone();
@@ -300,9 +305,8 @@ impl LockState {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let result = wallet_clone.unlock(&pw_bytes);
-            // Safety: pw_bytes is zeroized here, before the thread exits.
-            let mut pw = pw_bytes;
-            pw.zeroize();
+            // Wiped before the result is told, as it is if the unlock panics.
+            drop(pw_bytes);
             // If the receiver has already been dropped (shouldn't happen), ignore.
             let _ = tx.send(result.map_err(anyhow::Error::from));
         });
@@ -336,7 +340,7 @@ impl LockState {
         self.idle.restart();
     }
 
-    /// Rebuild the form field to an empty state, zeroizing any backing memory.
+    /// Empty the password field.
     fn wipe_field(&mut self) {
         if let Some(Field::SingleLineText(f)) = self.form.fields.first_mut() {
             f.set_text("");
@@ -346,13 +350,9 @@ impl LockState {
     /// Synchronous unlock — used only by unit tests where threading is overkill.
     #[cfg(test)]
     fn submit_password(&mut self, wallet: &Wallet) -> Option<UnlockedWallet> {
-        let pw_text = match self.form.fields.first() {
-            Some(Field::SingleLineText(f)) => f.text(),
-            _ => String::new(),
-        };
-        let mut pw_bytes: Vec<u8> = pw_text.into_bytes();
+        let pw_text = self.typed_password();
 
-        let result = match wallet.unlock(&pw_bytes) {
+        let result = match wallet.unlock(pw_text.as_bytes()) {
             Ok(u) => {
                 self.message = Some(("unlocked".into(), MessageKind::Info));
                 Some(u)
@@ -363,7 +363,6 @@ impl LockState {
             }
         };
 
-        pw_bytes.zeroize();
         self.wipe_field();
         result
     }
