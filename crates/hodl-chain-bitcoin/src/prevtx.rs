@@ -23,6 +23,14 @@ pub(crate) fn output_of<'a>(
         .ok_or("its previous transaction has no such output")
 }
 
+/// The id of the transaction in `raw`, as it is displayed. `None` unless `raw`
+/// is one whole transaction.
+pub(crate) fn txid(raw: &[u8]) -> Option<String> {
+    let mut id = dsha256(&parse(raw, 0)?.txid_form.concat());
+    id.reverse();
+    Some(hex::encode(id))
+}
+
 struct Parsed<'a> {
     /// The parts the txid is the hash of: the transaction without its witness
     /// and without Litecoin's MWEB part.
@@ -108,7 +116,7 @@ impl<'a> Bytes<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // The coinbase transactions of the genesis blocks.
@@ -136,7 +144,7 @@ mod tests {
          b179c45070ac7b03a9ac00000000",
     );
     /// Bitcoin's first payment between people, in block 170.
-    const BLOCK_170: (&str, &str) = (
+    pub(crate) const BLOCK_170: (&str, &str) = (
         "f4184fc596403b9d638783cf57adfe4c75c605f6356fbc91338530e9831e9e16",
         "0100000001c997a5e56e104102fa209c6a852dd90660a20b2d9c352423edce25857fcd3704000000004847\
          304402204e45e16932b8af514961a1d3a1a25fdf3f4f7732e9d624c6c61548ab5fb8cd410220181522ec8e\
@@ -148,7 +156,7 @@ mod tests {
     );
     /// The signed native P2WPKH example of BIP-143. The BIP gives no txid: this
     /// one was computed apart from hodl.
-    const BIP_143: (&str, &str) = (
+    pub(crate) const BIP_143: (&str, &str) = (
         "e8151a2af31c368a35053ddd4bdb285a8595c769a3ad83e0fa02314a602d4609",
         "01000000000102fff7f7881a8099afa6940d42d1e7f6362bec38171ea3edf433541db4e4ad969f00000000\
          494830450221008b9d1dc26ba6a9cb62127b02742fa9d754cd3bebf337f7a55d114c8e5cdd30be02204052\
@@ -206,6 +214,20 @@ mod tests {
         // A part that is not empty is not one found in a block.
         let raw = [version, &[0, 8], &body, &[1], locktime].concat();
         assert_eq!(output_of(&raw, &outpoint), Err(UNREADABLE));
+    }
+
+    #[test]
+    fn a_transaction_has_the_txid_it_was_published_under() {
+        for (id, raw) in [
+            BITCOIN_GENESIS,
+            LITECOIN_GENESIS,
+            DOGECOIN_GENESIS,
+            BLOCK_170,
+            BIP_143,
+        ] {
+            assert_eq!(txid(&hex::decode(raw).unwrap()).as_deref(), Some(id));
+        }
+        assert_eq!(txid(&[1, 0, 0, 0]), None);
     }
 
     #[test]

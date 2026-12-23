@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::electrum::REPLY_TIMEOUT;
+use crate::prevtx::tests::{BIP_143, BLOCK_170};
 use crate::psbt::{dsha256, serialize_unsigned_tx_legacy};
 
 const SEED: [u8; 64] = [7; 64];
@@ -21,6 +22,8 @@ struct Server {
     /// The scripthash of the first change address, and its coins.
     change_coins: Option<(String, Vec<Value>)>,
     btc_per_kb: f64,
+    /// What it answers a broadcast with.
+    broadcast_answer: String,
     /// Previous transactions in hex, by the txid they are asked for under.
     /// Each is served once, so asking twice for one fails.
     previous: HashMap<String, String>,
@@ -78,6 +81,7 @@ fn connect(params: NetworkParams, mut server: Server) -> BitcoinChain {
                     None => json!([]),
                 },
                 "blockchain.estimatefee" => json!(server.btc_per_kb),
+                "blockchain.transaction.broadcast" => json!(server.broadcast_answer),
                 other => panic!("unexpected {other}"),
             };
             send(&mut tcp, &json!({ "id": 1, "result": result }));
@@ -601,4 +605,28 @@ fn a_built_send_says_what_it_pays_and_leaves() {
     assert_eq!(built.spendable_sats, 3 * HELD);
     let change = derive_address(&SEED, chain.purpose, &params, 0, 1, 0).unwrap();
     assert_eq!(built.change_address, change);
+}
+
+#[test]
+fn a_broadcast_is_named_by_what_was_signed_not_by_the_server() {
+    let params = NetworkParams::BITCOIN_MAINNET;
+    for (id, raw) in [BLOCK_170, BIP_143] {
+        let broadcast = |answer: &str| {
+            let server = Server {
+                broadcast_answer: answer.into(),
+                ..Server::default()
+            };
+            connect(params.clone(), server).broadcast(SignedTx {
+                chain: ChainId::Bitcoin,
+                raw: hex::decode(raw).unwrap(),
+            })
+        };
+        for answer in [id.to_owned(), id.to_uppercase()] {
+            assert_eq!(broadcast(&answer).unwrap().0, id);
+        }
+        for answer in ["ab".repeat(32), String::new(), "\u{1b}[2J".into()] {
+            let why = broadcast(&answer).unwrap_err().to_string();
+            assert!(why.contains("another id"), "{why}");
+        }
+    }
 }

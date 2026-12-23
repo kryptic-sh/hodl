@@ -45,6 +45,17 @@ and this project adheres to
 - A contact whose address holds non-ASCII characters no longer crashes the Send
   screen's address book.
 
+### Security
+
+- A send is reported as made only when the server answers with the id of the
+  transaction hodl signed; hodl showed whatever it answered. Any other answer is
+  reported as "may have been sent", with the transaction's id to look for.
+- A "may have been sent" error leads back to Accounts only. Any key used to
+  close it and return to the filled form, one press from sending again. A send
+  that stopped before it was signed now says that it was not sent.
+- Text from a server that is printed to the terminal as hodl quits has its
+  control characters removed.
+
 ## [0.8.0] - 2026-12-23
 
 ### Added

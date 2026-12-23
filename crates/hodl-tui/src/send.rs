@@ -24,7 +24,8 @@
 //!      Shown as `broadcasting…  ⠋` spinner.
 //!
 //! After broadcast: result pane shows TxId.
-//! `q` / Esc returns to Accounts.
+//! `q` / Esc returns to Accounts. So does the error of a transaction that may
+//! have been sent, which leads nowhere else.
 //!
 //! Tab/Enter are blocked while building or broadcasting so the user cannot
 //! double-submit. Text editing in form fields is still allowed during the
@@ -33,6 +34,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
@@ -49,7 +51,7 @@ use hjkl_form::{
 use hjkl_picker::{PickerAction, PickerEvent, PickerLogic};
 use hodl_chain_bitcoin::{NetworkParams as BtcNetworkParams, check_sendable};
 use hodl_config::{AddressBook, Config, ConfigError, Contact, KnownHosts};
-use hodl_core::{Address, Amount, Cancel, CancelOnDrop, ChainId, FeeRate};
+use hodl_core::{Address, Amount, Cancel, CancelOnDrop, ChainId, FeeRate, TxId};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -342,14 +344,19 @@ enum Phase {
     Broadcasting(PendingBroadcast),
     /// Broadcast succeeded; hold TxId string.
     Result(String),
-    /// Submit failed; error message.
+    /// Submit failed with nothing sent; error message.
     Error(String),
+    /// A broadcast failed that a server may have taken. The form is not offered
+    /// again, so that the send is not made twice.
+    MaybeSent(String),
     /// TOFU cert mismatch detected — show remediation overlay.
     TofuPrompt {
         overlay: TofuOverlay,
         /// Of the broadcast the mismatch stopped, if it was one: it stays
         /// whatever the user answers.
         warning: Option<String>,
+        /// Whether that broadcast's transaction may have been sent.
+        maybe_sent: bool,
     },
 }
 
@@ -527,7 +534,12 @@ impl SendState {
 
     /// Answer the TOFU prompt.
     fn handle_tofu_key(&mut self, key: crossterm::event::KeyEvent) {
-        let Phase::TofuPrompt { overlay, warning } = &mut self.phase else {
+        let Phase::TofuPrompt {
+            overlay,
+            warning,
+            maybe_sent,
+        } = &mut self.phase
+        else {
             return;
         };
         let action = overlay.handle_key(key);
@@ -537,19 +549,32 @@ impl SendState {
         let host = overlay.host().to_string();
         let presented = overlay.presented().to_string();
         let warning = warning.take();
+        let maybe_sent = *maybe_sent;
+        let ended: fn(String) -> Phase = if maybe_sent {
+            Phase::MaybeSent
+        } else {
+            Phase::Error
+        };
         if action == TofuAction::TrustNew {
             let unsaved = trust_new(&self.known_hosts, &self.data_root, &host, &presented);
             // No retry is offered for a transaction that may have been sent.
-            let retry = if warning.is_none() {
-                "; press Enter to retry"
-            } else {
+            let retry = if maybe_sent {
                 ""
+            } else {
+                "; press Enter to retry"
+            };
+            self.phase = match warning {
+                // No form to show the flash: a pin that was not saved is told
+                // here.
+                Some(message) if maybe_sent => Phase::MaybeSent(match &unsaved {
+                    Some(why) => format!("{message} {why}"),
+                    None => message,
+                }),
+                _ => Phase::Form,
             };
             self.flash = Some(unsaved.unwrap_or_else(|| format!("pin updated for {host}{retry}")));
-            self.phase = warning.map_or(Phase::Form, Phase::Error);
         } else {
-            let message = warning.unwrap_or_else(|| "TOFU mismatch — see logs".into());
-            self.phase = Phase::Error(message);
+            self.phase = ended(warning.unwrap_or_else(|| "TOFU mismatch — see logs".into()));
         }
     }
 
@@ -594,6 +619,7 @@ impl SendState {
                     self.phase = Phase::TofuPrompt {
                         overlay: TofuOverlay::new(host, pinned, presented),
                         warning: None,
+                        maybe_sent: false,
                     };
                     true
                 }
@@ -609,6 +635,7 @@ impl SendState {
                     outcome => outcome.ok(),
                 };
                 let report = broadcast.report(outcome.as_ref());
+                let maybe_sent = broadcast.may_have_been_sent();
                 self.phase = match outcome {
                     Some(BroadcastOutcome::Ok(txid)) => Phase::Result(txid),
                     Some(BroadcastOutcome::TofuMismatch {
@@ -618,7 +645,9 @@ impl SendState {
                     }) => Phase::TofuPrompt {
                         overlay: TofuOverlay::new(host, pinned, presented),
                         warning: Some(report),
+                        maybe_sent,
                     },
+                    _ if maybe_sent => Phase::MaybeSent(report),
                     _ => Phase::Error(report),
                 };
                 true
@@ -669,12 +698,36 @@ impl SendState {
                 ("Enter / q / Esc".into(), "Return to accounts".into()),
                 ("F1".into(), "Show this help".into()),
             ],
+            Phase::MaybeSent(_) => vec![
+                ("q / Esc".into(), "Back to accounts".into()),
+                ("F1".into(), "Show this help".into()),
+            ],
             Phase::Error(_) => vec![
                 ("q / Esc".into(), "Back to accounts".into()),
                 ("any other".into(), "Clear error, return to form".into()),
                 ("F1".into(), "Show this help".into()),
             ],
         }
+    }
+
+    /// Answer a screen that ends a send: the result or an error. Returns what
+    /// to do if that leaves the Send screen.
+    fn handle_ended_key(&mut self, code: KeyCode) -> Option<SendAction> {
+        let leaves = match self.phase {
+            Phase::Result(_) => matches!(code, KeyCode::Enter | KeyCode::Char('q') | KeyCode::Esc),
+            Phase::Error(_) | Phase::MaybeSent(_) => {
+                matches!(code, KeyCode::Char('q') | KeyCode::Esc)
+            }
+            _ => false,
+        };
+        if leaves {
+            return Some(SendAction::Back);
+        }
+        // Nothing was sent: any other key goes back to the form.
+        if matches!(self.phase, Phase::Error(_)) {
+            self.phase = Phase::Form;
+        }
+        None
     }
 
     /// Validate inputs and spawn the build thread. Transitions to
@@ -896,8 +949,10 @@ fn start_broadcast(payload: BroadcastPayload) -> PendingBroadcast {
     let attempt_worker = Arc::clone(&attempt);
     let cancel = Cancel::default();
     let cancel_worker = cancel.clone();
+    let signed = Arc::new(OnceLock::new());
+    let signed_worker = Arc::clone(&signed);
     std::thread::spawn(move || {
-        let result = broadcast_thread(payload, &cancel_worker, attempt_worker);
+        let result = broadcast_thread(payload, &cancel_worker, attempt_worker, &signed_worker);
         let _ = tx.send(result);
     });
     PendingBroadcast {
@@ -905,6 +960,7 @@ fn start_broadcast(payload: BroadcastPayload) -> PendingBroadcast {
         rx,
         attempt,
         cancel,
+        signed,
     }
 }
 
@@ -928,6 +984,7 @@ fn broadcast_thread(
     mut payload: BroadcastPayload,
     cancel: &Cancel,
     attempt_counter: Arc<AtomicU32>,
+    signed_id: &OnceLock<TxId>,
 ) -> BroadcastOutcome {
     debug!("broadcast_thread for chain {:?}", payload.chain);
 
@@ -982,6 +1039,17 @@ fn broadcast_thread(
     // Seed is no longer needed once signing is done. Zero it immediately
     // so the broadcast retry loop can't accidentally leak it.
     payload.seed.zeroize();
+    // Set before anything is sent: from here a failure names the transaction
+    // and says that it may have been sent.
+    match signing_chain.tx_id(&signed) {
+        // Set here only.
+        Ok(id) => {
+            let _ = signed_id.set(id);
+        }
+        Err(e) => {
+            return BroadcastOutcome::Err(format!("{}: {e}", payload.chain.display_name()));
+        }
+    }
     drop(signing_chain);
 
     // ── Phase 2: broadcast with retry against fresh endpoints ───────────────
@@ -1212,20 +1280,13 @@ where
                     continue;
                 }
 
-                // Result pane: Enter or q returns to accounts.
-                if matches!(state.phase, Phase::Result(_)) {
-                    if matches!(k.code, KeyCode::Enter | KeyCode::Char('q') | KeyCode::Esc) {
-                        return Ok(SendAction::Back);
+                if matches!(
+                    state.phase,
+                    Phase::Result(_) | Phase::Error(_) | Phase::MaybeSent(_)
+                ) {
+                    if let Some(action) = state.handle_ended_key(k.code) {
+                        return Ok(action);
                     }
-                    continue;
-                }
-
-                // Error pane: q/Esc goes back; any other key clears error.
-                if matches!(state.phase, Phase::Error(_)) {
-                    if matches!(k.code, KeyCode::Char('q') | KeyCode::Esc) {
-                        return Ok(SendAction::Back);
-                    }
-                    state.phase = Phase::Form;
                     continue;
                 }
 
@@ -1290,7 +1351,10 @@ pub fn draw(f: &mut ratatui::Frame, state: &mut SendState) {
     // need without holding a borrow on `state` across `draw_form_phase`.
     if matches!(state.phase, Phase::TofuPrompt { .. }) {
         draw_form_phase(f, area, state);
-        if let Phase::TofuPrompt { overlay, warning } = &state.phase {
+        if let Phase::TofuPrompt {
+            overlay, warning, ..
+        } = &state.phase
+        {
             overlay.draw(f, area);
             // On screen as long as the prompt is: Ctrl+C leaves from here too.
             if let Some(warning) = warning {
@@ -1314,7 +1378,7 @@ pub fn draw(f: &mut ratatui::Frame, state: &mut SendState) {
     }
     match &state.phase {
         Phase::Result(txid) => draw_result(f, area, txid.clone()),
-        Phase::Error(msg) => draw_error(f, area, msg.clone(), state),
+        Phase::Error(msg) | Phase::MaybeSent(msg) => draw_error(f, area, msg.clone(), state),
         Phase::Building(_, _) | Phase::Broadcasting(_) => draw_busy(f, area, state),
         Phase::Form => draw_form_phase(f, area, state),
         Phase::Confirm { .. } | Phase::TofuPrompt { .. } => unreachable!(),
@@ -1511,14 +1575,27 @@ fn draw_error(f: &mut ratatui::Frame, area: Rect, msg: String, state: &mut SendS
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    // No form under a transaction that may have been sent: it is not offered
+    // again, and the whole message has the room.
+    let editable = matches!(state.phase, Phase::Error(_));
+    let hint = if editable {
+        "Press any key to edit  •  q / Esc to go back"
+    } else {
+        "q / Esc to go back to Accounts"
+    };
+
     // Room for a wrapped message, and the blank lines and hint around it.
     let message_rows = msg.chars().count() / usize::from(inner.width.max(1)) + 2;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(message_rows.min(8) as u16 + 3),
-            Constraint::Min(1),
-        ])
+        .constraints(if editable {
+            [
+                Constraint::Length(message_rows.min(8) as u16 + 3),
+                Constraint::Min(1),
+            ]
+        } else {
+            [Constraint::Min(1), Constraint::Length(0)]
+        })
         .split(inner);
 
     let error_lines = vec![
@@ -1528,19 +1605,18 @@ fn draw_error(f: &mut ratatui::Frame, area: Rect, msg: String, state: &mut SendS
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
-        Line::from(Span::styled(
-            "Press any key to edit  •  q / Esc to go back",
-            Style::default().fg(Color::DarkGray),
-        )),
+        Line::from(Span::styled(hint, Style::default().fg(Color::DarkGray))),
     ];
     let p = Paragraph::new(error_lines)
         .alignment(Alignment::Center)
         .wrap(Wrap { trim: true });
     f.render_widget(p, chunks[0]);
 
-    let result = draw_form(f, chunks[1], &mut state.form, &FormPalette::dark());
-    if let Some((cx, cy)) = result.cursor {
-        f.set_cursor_position((cx, cy));
+    if editable {
+        let result = draw_form(f, chunks[1], &mut state.form, &FormPalette::dark());
+        if let Some((cx, cy)) = result.cursor {
+            f.set_cursor_position((cx, cy));
+        }
     }
 }
 
@@ -2220,7 +2296,11 @@ mod tests {
     }
 
     const REFUSED: &str = r#"{"jsonrpc":"2.0","id":1,"error":"refused"}"#;
-    const ACCEPTED: &str = r#"{"jsonrpc":"2.0","id":1,"result":"0xabc"}"#;
+    /// The hash of the transaction [`ethereum_payload`] signs, made apart from
+    /// hodl.
+    const PAYLOAD_ID: &str = "0xd92da2cd34f0c18bfcce8362bb3df531acf18a5d2854253ff38eb862e44d49ab";
+    const ACCEPTED: &str = r#"{"jsonrpc":"2.0","id":1,"result":"0xd92da2cd34f0c18bfcce8362bb3df531acf18a5d2854253ff38eb862e44d49ab"}"#;
+    const ANOTHER: &str = r#"{"jsonrpc":"2.0","id":1,"result":"0xabc"}"#;
     const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
     /// A Send screen whose broadcast the node holds until released.
@@ -2436,7 +2516,7 @@ mod tests {
         assert_eq!(
             left.notice().expect("an outcome"),
             format!(
-                "{} transaction sent: 0xabc",
+                "{} transaction sent: {PAYLOAD_ID}",
                 ChainId::Ethereum.display_name()
             )
         );
@@ -2450,8 +2530,8 @@ mod tests {
             state.poll();
             !state.is_busy()
         });
-        let Phase::Error(message) = &state.phase else {
-            panic!("not an error");
+        let Phase::MaybeSent(message) = &state.phase else {
+            panic!("not taken for maybe sent");
         };
         assert!(
             message.contains(&format!("all {MAX_SEND_ATTEMPTS} endpoints failed")),
@@ -2459,6 +2539,71 @@ mod tests {
         );
         let screen = screen_of(&mut state);
         assert!(screen.contains("check before sending again"), "{screen}");
+    }
+
+    #[test]
+    fn another_id_from_the_server_is_not_taken_for_success() {
+        let (mut state, release, _data_root) = broadcasting(&[ANOTHER]);
+        release.send(()).unwrap();
+        until(|| {
+            state.poll();
+            !state.is_busy()
+        });
+        let Phase::MaybeSent(message) = &state.phase else {
+            panic!("taken for sent");
+        };
+        assert!(message.contains("may have been sent"), "{message}");
+        assert!(message.contains(PAYLOAD_ID), "{message}");
+    }
+
+    #[test]
+    fn a_send_that_may_have_been_made_is_not_offered_again() {
+        let (mut state, release, _data_root) = broadcasting(&[REFUSED]);
+        release.send(()).unwrap();
+        until(|| {
+            state.poll();
+            !state.is_busy()
+        });
+        // A `y` still held from the confirm screen, and others.
+        for code in [KeyCode::Char('y'), KeyCode::Enter, KeyCode::Char(' ')] {
+            assert!(state.handle_ended_key(code).is_none(), "{code:?}");
+            assert!(matches!(state.phase, Phase::MaybeSent(_)), "{code:?}");
+        }
+        let screen = screen_of(&mut state);
+        assert!(screen.contains("check before sending again"), "{screen}");
+        assert!(screen.contains("go back to Accounts"), "{screen}");
+        assert!(!screen.contains("Review & send"), "{screen}");
+        for code in [KeyCode::Esc, KeyCode::Char('q')] {
+            let action = state.handle_ended_key(code);
+            assert!(matches!(action, Some(SendAction::Back)), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_send_that_stopped_before_signing_says_it_was_not_sent() {
+        let data_root = tempfile::tempdir().unwrap();
+        let mut state = SendState::new_with_book(ChainId::Ethereum, 1, make_book());
+        // No server at all, so that the connect fails.
+        let mut payload = ethereum_payload(String::new(), data_root.path());
+        payload.config.chains.insert(
+            ChainId::Ethereum,
+            hodl_config::ChainConfig {
+                endpoints: vec![],
+                ..Default::default()
+            },
+        );
+        state.phase = Phase::Broadcasting(start_broadcast(payload));
+        until(|| {
+            state.poll();
+            !state.is_busy()
+        });
+        let Phase::Error(message) = &state.phase else {
+            panic!("not an error");
+        };
+        assert!(message.contains("was not sent"), "{message}");
+        assert!(!message.contains("may have been sent"), "{message}");
+        assert!(state.handle_ended_key(KeyCode::Char('y')).is_none());
+        assert!(matches!(state.phase, Phase::Form));
     }
 
     #[test]
@@ -2486,6 +2631,30 @@ mod tests {
             let flash = state.flash.unwrap_or_default();
             assert!(!flash.contains("retry"), "{flash}");
         }
+    }
+
+    #[test]
+    fn a_mismatch_before_signing_leaves_the_send_to_be_retried() {
+        let data_root = tempfile::tempdir().unwrap();
+        let mut state = SendState::new_with_book(ChainId::Bitcoin, 1, make_book());
+        state.data_root = data_root.path().to_path_buf();
+        let (tx, mut broadcast) = crate::broadcasts::pending(ChainId::Bitcoin);
+        broadcast.signed = Arc::default();
+        state.set_broadcast(broadcast);
+        tx.send(BroadcastOutcome::TofuMismatch {
+            host: "h:1".into(),
+            pinned: "aa".into(),
+            presented: "bb".into(),
+        })
+        .unwrap();
+        assert!(state.poll());
+        let prompt = screen_of(&mut state);
+        assert!(prompt.contains("was not sent"), "{prompt}");
+
+        state.handle_tofu_key(KeyCode::Char('t').into());
+        assert!(matches!(state.phase, Phase::Form));
+        let flash = state.flash.unwrap_or_default();
+        assert!(flash.contains("retry"), "{flash}");
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::derive;
 use crate::erc20;
 use crate::network::NetworkParams;
 use crate::rpc::EthRpcClient;
-use crate::tx::{Eip1559Tx, sign};
+use crate::tx::{Eip1559Tx, keccak256, sign};
 
 /// Ethereum chain implementation (mainnet; BSC reuses this in M5).
 pub struct EthereumChain {
@@ -22,6 +22,11 @@ pub struct EthereumChain {
 impl EthereumChain {
     pub fn new(params: NetworkParams, rpc: EthRpcClient) -> Self {
         Self { params, rpc }
+    }
+
+    /// The hash of a signed transaction, from its own bytes.
+    pub fn tx_id(signed: &SignedTx) -> TxId {
+        TxId(format!("0x{}", hex::encode(keccak256(&signed.raw))))
     }
 
     /// Walk the account axis at `m/44'/60'/N'/0/0` from N=0 until `gap_limit`
@@ -234,9 +239,10 @@ impl Chain for EthereumChain {
     }
 
     fn broadcast(&self, tx: SignedTx) -> Result<TxId> {
+        let id = Self::tx_id(&tx);
         let raw_hex = format!("0x{}", hex::encode(&tx.raw));
-        let hash = self.rpc.eth_send_raw_transaction(&raw_hex)?;
-        Ok(TxId(hash))
+        let answer = self.rpc.eth_send_raw_transaction(&raw_hex)?;
+        id.confirmed_by(&answer)
     }
 
     fn derive_private_key(
@@ -321,6 +327,36 @@ mod tests {
             panic!("not a fee per gas");
         };
         assert_eq!((max_fee, max_priority), (2 * 7 + 2, 2));
+    }
+
+    #[test]
+    fn a_broadcast_is_named_by_the_hash_of_what_was_signed() {
+        struct Answers(String);
+        impl JsonRpcTransport for Answers {
+            fn call(&self, _body: &str) -> Result<String> {
+                Ok(serde_json::json!({ "id": 1, "result": self.0 }).to_string())
+            }
+        }
+        // The signed example of EIP-155, and its hash.
+        let raw = hex::decode(
+            "f86c098504a817c800825208943535353535353535353535353535353535353535880de0b6b3a76400\
+             008025a028ef61340bd939bc2195fe537567866003e1a15d3c71ff63e1590620aa636276a067cbe9d8\
+             997f761aecb703304b3800ccf555c9f3dc64214b297fb1966a3b6d83",
+        )
+        .unwrap();
+        let id = "0x33469b22e9f636356c4160a87eb19df52b7412e8eac32a4a55ffe88ea8350788";
+        let broadcast = |answer: &str| {
+            let rpc = EthRpcClient::with_transport(Arc::new(Answers(answer.into())));
+            EthereumChain::new(NetworkParams::ETHEREUM_MAINNET, rpc).broadcast(SignedTx {
+                chain: ChainId::Ethereum,
+                raw: raw.clone(),
+            })
+        };
+        assert_eq!(broadcast(id).unwrap().0, id);
+        for answer in ["0xabc", "", "\u{1b}[2J"] {
+            let why = broadcast(answer).unwrap_err().to_string();
+            assert!(why.contains("another id"), "{why}");
+        }
     }
 
     #[test]

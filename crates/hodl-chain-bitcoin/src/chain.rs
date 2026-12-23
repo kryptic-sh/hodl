@@ -13,7 +13,7 @@ use hodl_core::{
 use crate::derive::{Purpose, derive_address, derive_xprv};
 use crate::electrum::{ElectrumClient, Utxo, p2pkh_scripthash, p2sh_scripthash, p2wpkh_scripthash};
 use crate::network::NetworkParams;
-use crate::prevtx::{UNREADABLE, output_of};
+use crate::prevtx::{UNREADABLE, output_of, txid};
 use crate::psbt::{
     Outpoint, TxInput, TxOutput, build_psbt, decode_p2wpkh_address, estimate_vsize, hash160,
     in_coins, p2pkh_script, p2sh_p2wpkh_redeem_script, p2sh_script, p2wpkh_script, select_coins,
@@ -252,6 +252,13 @@ impl BitcoinChain {
 
     pub fn purpose(&self) -> Purpose {
         self.purpose
+    }
+
+    /// The id of a signed transaction, from its own bytes.
+    pub fn tx_id(signed: &SignedTx) -> Result<TxId> {
+        txid(&signed.raw)
+            .map(TxId)
+            .ok_or_else(|| Error::Chain("the signed transaction cannot be read".into()))
     }
 
     /// Returns the default derivation purpose for this chain's send path.
@@ -983,9 +990,10 @@ impl Chain for BitcoinChain {
     }
 
     fn broadcast(&self, tx: SignedTx) -> Result<TxId> {
+        let id = Self::tx_id(&tx)?;
         let raw_hex = hex::encode(&tx.raw);
-        let txid = self.electrum.borrow_mut().transaction_broadcast(&raw_hex)?;
-        Ok(TxId(txid))
+        let answer = self.electrum.borrow_mut().transaction_broadcast(&raw_hex)?;
+        id.confirmed_by(&answer)
     }
 
     fn derive_private_key(

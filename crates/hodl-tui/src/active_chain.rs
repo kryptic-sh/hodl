@@ -343,6 +343,15 @@ impl ActiveChain {
         }
     }
 
+    /// The id of a signed transaction, from its own bytes.
+    pub fn tx_id(&self, signed: &SignedTx) -> Result<TxId> {
+        match self {
+            ActiveChain::Bitcoin(_) => BitcoinChain::tx_id(signed),
+            ActiveChain::Ethereum(_, _) => Ok(EthereumChain::tx_id(signed)),
+            ActiveChain::Monero(_) => Err(Error::Chain("Monero send not implemented".into())),
+        }
+    }
+
     /// Broadcast a previously-signed transaction. Independent from
     /// [`sign_only`](Self::sign_only) so a transient network failure here
     /// can be retried against a different endpoint with the same signed

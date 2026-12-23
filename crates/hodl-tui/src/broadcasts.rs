@@ -3,11 +3,11 @@
 //! Leaving the screen does not stop a broadcast, since the transaction may
 //! already be with a server: the user is told how it ended instead.
 
-use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, OnceLock};
 
-use hodl_core::{Cancel, ChainId};
+use hodl_core::{Cancel, ChainId, TxId};
 
 /// What to say of a broadcast that was not seen to succeed.
 const UNSURE: &str = "may have been sent; check before sending again";
@@ -31,6 +31,9 @@ pub struct PendingBroadcast {
     pub(crate) attempt: Arc<AtomicU32>,
     /// The broadcast's own flag: leaving the Send screen does not set it.
     pub(crate) cancel: Cancel,
+    /// The transaction's id, set by the worker once it is signed. Nothing is
+    /// sent before then.
+    pub(crate) signed: Arc<OnceLock<TxId>>,
 }
 
 impl PendingBroadcast {
@@ -38,9 +41,14 @@ impl PendingBroadcast {
         self.cancel.check().is_err()
     }
 
-    /// What to tell the user of how it ended. Anything but success leads with
-    /// the warning: a server can take the transaction and lose its reply, and
-    /// the next one then refuses it.
+    /// Whether it got as far as a transaction that a server could be given.
+    pub(crate) fn may_have_been_sent(&self) -> bool {
+        self.signed.get().is_some()
+    }
+
+    /// What to tell the user of how it ended. Anything but success of a signed
+    /// transaction leads with the warning: a server can take it and lose its
+    /// reply, and the next one then refuses it.
     pub(crate) fn report(&self, outcome: Option<&BroadcastOutcome>) -> String {
         match outcome {
             Some(BroadcastOutcome::Ok(txid)) => {
@@ -57,7 +65,10 @@ impl PendingBroadcast {
 
     fn warning(&self, why: &str) -> String {
         let chain = self.chain.display_name();
-        format!("{chain} transaction {UNSURE}. {why}")
+        match self.signed.get() {
+            Some(id) => format!("{chain} transaction {id} {UNSURE}. {why}"),
+            None => format!("{chain} transaction was not sent. {why}"),
+        }
     }
 }
 
@@ -120,13 +131,23 @@ impl LeftBroadcasts {
     }
 
     /// What to print once hodl has quit, which ends those still in progress.
+    /// Printed past ratatui, which drops control characters elsewhere, so they
+    /// are taken out here: a server's text is part of it.
     pub fn parting_words(&mut self) -> Option<String> {
         self.poll();
+        // So that one not yet signed stays unsent once it is said to be.
+        self.cancel();
         let pending = self
             .pending
             .iter()
             .map(|b| b.warning("Its broadcast had not finished."));
-        lines(self.ended.iter().cloned().chain(pending))
+        lines(
+            self.ended
+                .iter()
+                .cloned()
+                .chain(pending)
+                .map(|line| line.chars().filter(|c| !c.is_control()).collect()),
+        )
     }
 }
 
@@ -135,7 +156,7 @@ fn lines(lines: impl Iterator<Item = String>) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-/// A broadcast of which the test plays the worker.
+/// A broadcast of which the test plays the worker, its transaction signed.
 #[cfg(test)]
 pub(crate) fn pending(
     chain: ChainId,
@@ -146,6 +167,7 @@ pub(crate) fn pending(
         rx,
         attempt: Arc::default(),
         cancel: Cancel::default(),
+        signed: Arc::new(OnceLock::from(TxId("f00d".into()))),
     };
     (tx, broadcast)
 }
@@ -186,9 +208,41 @@ mod tests {
     }
 
     #[test]
+    fn what_is_printed_on_quitting_has_no_control_characters() {
+        let (tx, mut left) = left();
+        let said = "refused\u{1b}]52;c;eA==\u{7}\r\n\u{9b}2J";
+        tx.send(BroadcastOutcome::Err(said.into())).unwrap();
+        let words = left.parting_words().unwrap();
+        assert!(!words.chars().any(char::is_control), "{words:?}");
+        assert!(words.ends_with("refused]52;c;eA==2J"), "{words}");
+    }
+
+    #[test]
+    fn a_broadcast_that_was_not_signed_is_said_not_to_have_been_sent() {
+        let (tx, mut broadcast) = pending(ChainId::Bitcoin);
+        broadcast.signed = Arc::default();
+        let cancel = broadcast.cancel.clone();
+        let mut left = LeftBroadcasts::default();
+        left.follow(broadcast);
+
+        let words = left.parting_words().unwrap();
+        assert!(words.contains("was not sent"), "{words}");
+        assert!(!words.contains(UNSURE), "{words}");
+        assert!(cancel.check().is_err(), "it could still be sent");
+
+        tx.send(BroadcastOutcome::Err("no server".into())).unwrap();
+        left.poll();
+        let notice = left.notice().unwrap();
+        assert!(notice.contains("was not sent"), "{notice}");
+        assert!(!notice.contains(UNSURE), "{notice}");
+    }
+
+    #[test]
     fn quitting_during_a_broadcast_is_reported() {
         let (_tx, mut left) = left();
-        assert!(left.parting_words().unwrap().contains(UNSURE));
+        let words = left.parting_words().unwrap();
+        assert!(words.contains(UNSURE), "{words}");
+        assert!(words.contains("f00d"), "{words}");
     }
 
     #[test]
