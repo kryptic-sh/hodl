@@ -1,5 +1,37 @@
 use hodl_core::ChainId;
 
+// Fee ceilings. The rate comes from whichever server answered, or from what the
+// user typed, and the whole fee comes out of the change, so a send above a
+// ceiling is refused. Each stands well above what its chain has asked for at its
+// busiest.
+
+/// Atoms in one coin of the Bitcoin family.
+const COIN: u64 = 100_000_000;
+
+/// Bitcoin's busiest blocks, around the 2024 halving, asked for a couple of
+/// thousand sat/vB. Testnet shares it: the server is as free to make one up.
+const BITCOIN_MAX_SATS_PER_VBYTE: u64 = 5_000;
+/// Room for a send of over a hundred coins at those rates.
+const BITCOIN_MAX_FEE_SATS: u64 = COIN / 4;
+
+/// Litecoin has not been near Bitcoin's rates, and takes its ceiling.
+const LITECOIN_MAX_SATS_PER_VBYTE: u64 = BITCOIN_MAX_SATS_PER_VBYTE;
+const LITECOIN_MAX_FEE_SATS: u64 = COIN;
+
+/// Dogecoin's default fee was once 1 DOGE per kB, far above what it asks now,
+/// and this is several times that.
+const DOGECOIN_MAX_SATS_PER_VBYTE: u64 = 500_000;
+/// The largest standard transaction at that old default.
+const DOGECOIN_MAX_FEE_SATS: u64 = 100 * COIN;
+
+/// Bitcoin Cash blocks have room to spare, and fees of a few sat/byte at most.
+const BITCOIN_CASH_MAX_SATS_PER_VBYTE: u64 = 1_000;
+const BITCOIN_CASH_MAX_FEE_SATS: u64 = COIN / 10;
+
+/// Navio relays from 1 sat/vB, and NavCoin's wallets paid 100 by default.
+const NAVIO_MAX_SATS_PER_VBYTE: u64 = 10_000;
+const NAVIO_MAX_FEE_SATS: u64 = 10 * COIN;
+
 /// Per-network constants that parameterize the Bitcoin-family implementation.
 ///
 /// Adding a new Bitcoin-derivative chain (LTC, DOGE, etc.) requires only a new
@@ -18,6 +50,10 @@ pub struct NetworkParams {
     pub p2sh_prefix: u8,
     pub default_electrum_port: u16,
     pub default_electrum_tls_port: u16,
+    /// The highest fee rate a send may use.
+    pub max_sats_per_vbyte: u64,
+    /// The most a send may pay in fees, in all.
+    pub max_fee_sats: u64,
 }
 
 impl NetworkParams {
@@ -28,6 +64,8 @@ impl NetworkParams {
         p2sh_prefix: 0x05,
         default_electrum_port: 50001,
         default_electrum_tls_port: 50002,
+        max_sats_per_vbyte: BITCOIN_MAX_SATS_PER_VBYTE,
+        max_fee_sats: BITCOIN_MAX_FEE_SATS,
     };
 
     pub const BITCOIN_TESTNET: Self = Self {
@@ -37,6 +75,8 @@ impl NetworkParams {
         p2sh_prefix: 0xc4,
         default_electrum_port: 60001,
         default_electrum_tls_port: 60002,
+        max_sats_per_vbyte: BITCOIN_MAX_SATS_PER_VBYTE,
+        max_fee_sats: BITCOIN_MAX_FEE_SATS,
     };
 
     /// Litecoin mainnet. Supports BIP-44/49/84 (MWEB is post-v1, omitted here).
@@ -47,6 +87,8 @@ impl NetworkParams {
         p2sh_prefix: 0x32,  // "M" addresses (post-soft-fork standard)
         default_electrum_port: 50001,
         default_electrum_tls_port: 50002,
+        max_sats_per_vbyte: LITECOIN_MAX_SATS_PER_VBYTE,
+        max_fee_sats: LITECOIN_MAX_FEE_SATS,
     };
 
     /// Dogecoin mainnet.
@@ -61,6 +103,8 @@ impl NetworkParams {
         p2sh_prefix: 0x16,  // "9" / "A" addresses
         default_electrum_port: 50001,
         default_electrum_tls_port: 50002,
+        max_sats_per_vbyte: DOGECOIN_MAX_SATS_PER_VBYTE,
+        max_fee_sats: DOGECOIN_MAX_FEE_SATS,
     };
 
     /// Bitcoin Cash mainnet. Uses CashAddr encoding (not legacy base58check).
@@ -75,6 +119,8 @@ impl NetworkParams {
         p2sh_prefix: 0x05,         // legacy-compatible
         default_electrum_port: 50001,
         default_electrum_tls_port: 50002,
+        max_sats_per_vbyte: BITCOIN_CASH_MAX_SATS_PER_VBYTE,
+        max_fee_sats: BITCOIN_CASH_MAX_FEE_SATS,
     };
 
     /// Navio (NAV) mainnet — the chain that succeeded NavCoin.
@@ -111,5 +157,7 @@ impl NetworkParams {
         p2sh_prefix: 0x55,  // "b" addresses
         default_electrum_port: 40001,
         default_electrum_tls_port: 40002,
+        max_sats_per_vbyte: NAVIO_MAX_SATS_PER_VBYTE,
+        max_fee_sats: NAVIO_MAX_FEE_SATS,
     };
 }

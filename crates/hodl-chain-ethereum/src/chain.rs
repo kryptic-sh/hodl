@@ -117,6 +117,24 @@ impl EthereumChain {
     }
 }
 
+/// Refuse a transaction that could pay more in fees than the chain's ceilings.
+fn check_fee(params: &NetworkParams, max_fee_per_gas: u64, gas_limit: u64) -> Result<()> {
+    let max = params.max_wei_per_gas;
+    if max_fee_per_gas > max {
+        return Err(Error::Chain(format!(
+            "gas price of {max_fee_per_gas} wei is above the limit of {max} wei; not sending"
+        )));
+    }
+    let fee = u128::from(max_fee_per_gas) * u128::from(gas_limit);
+    let max = u128::from(params.max_fee_wei);
+    if fee > max {
+        return Err(Error::Chain(format!(
+            "fee of up to {fee} wei is above the limit of {max} wei; not sending"
+        )));
+    }
+    Ok(())
+}
+
 impl Chain for EthereumChain {
     fn id(&self) -> ChainId {
         self.params.chain_id
@@ -179,6 +197,7 @@ impl Chain for EthereumChain {
             } => (max_priority, max_fee),
             _ => (tip, max_fee),
         };
+        check_fee(&self.params, max_fee_final, gas_limit)?;
 
         let tx = Eip1559Tx {
             chain_id: self.params.eip155_chain_id,
@@ -225,5 +244,72 @@ impl Chain for EthereumChain {
     ) -> Result<PrivateKeyBytes> {
         let bytes = derive::derive_secret_key(seed, account, index)?;
         Ok(PrivateKeyBytes(bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::rpc::JsonRpcTransport;
+
+    /// A node that quotes `gas_price` and `gas` for any transfer.
+    struct Node {
+        gas_price: u64,
+        gas: u64,
+    }
+
+    impl JsonRpcTransport for Node {
+        fn call(&self, body: &str) -> Result<String> {
+            let request: serde_json::Value = serde_json::from_str(body).unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "eth_getTransactionCount" | "eth_maxPriorityFeePerGas" => 0,
+                "eth_gasPrice" => self.gas_price,
+                "eth_estimateGas" => self.gas,
+                other => panic!("unexpected {other}"),
+            };
+            Ok(format!(r#"{{"id":1,"result":"0x{result:x}"}}"#))
+        }
+    }
+
+    fn build(params: NetworkParams, gas_price: u64, gas: u64) -> Result<UnsignedTx> {
+        let chain_id = params.chain_id;
+        let node = Node { gas_price, gas };
+        let rpc = EthRpcClient::with_transport(Arc::new(node));
+        let address = format!("0x{}", "11".repeat(20));
+        EthereumChain::new(params, rpc).build_tx(SendParams {
+            from: Address::new(address.clone(), chain_id),
+            to: Address::new(address, chain_id),
+            amount: Amount::from_atoms(1, chain_id),
+            fee: FeeRate::Custom {
+                value: 0,
+                chain: chain_id,
+            },
+        })
+    }
+
+    #[test]
+    fn a_gas_price_or_fee_above_the_ceiling_is_refused() {
+        const TRANSFER_GAS: u64 = 21_000;
+        for params in [NetworkParams::ETHEREUM_MAINNET, NetworkParams::BSC_MAINNET] {
+            let price = params.max_wei_per_gas;
+            let total = params.max_fee_wei;
+            assert!(build(params.clone(), price, TRANSFER_GAS).is_ok());
+
+            let why = build(params.clone(), price + 1, TRANSFER_GAS)
+                .unwrap_err()
+                .to_string();
+            let named = format!("{} wei is above the limit of {price} wei", price + 1);
+            assert!(why.contains(&named), "{why}");
+
+            let gas = total / price + 1;
+            let why = build(params, price, gas).unwrap_err().to_string();
+            let named = format!(
+                "fee of up to {} wei is above the limit of {total} wei",
+                u128::from(price) * u128::from(gas)
+            );
+            assert!(why.contains(&named), "{why}");
+        }
     }
 }

@@ -79,6 +79,22 @@ and this project adheres to
   servers `testnet.qtornado.com` and `v22019051929289916.bestsrv.de` have v1
   certificates and are no longer defaults; a `config.toml` saved from Settings
   still lists them, so remove them there.
+- **A send above a fee ceiling is refused.** hodl used whatever fee rate the
+  server quoted, so a hostile or broken server could turn all your change into
+  fee. A rate or a total fee above these is now refused, a typed custom rate
+  included, with a message naming the fee and the limit. hodl still does not
+  show the fee before you send.
+
+  | Chain               | Rate            | Total fee |
+  | ------------------- | --------------- | --------- |
+  | Bitcoin and testnet | 5,000 sat/vB    | 0.25 BTC  |
+  | Litecoin            | 5,000 sat/vB    | 1 LTC     |
+  | Dogecoin            | 500,000 sat/vB  | 100 DOGE  |
+  | Bitcoin Cash        | 1,000 sat/vB    | 0.1 BCH   |
+  | Navio               | 10,000 sat/vB   | 10 NAV    |
+  | Ethereum            | 10,000 gwei/gas | 0.5 ETH   |
+  | BNB Smart Chain     | 1,000 gwei/gas  | 0.1 BNB   |
+
 - Dependencies updated to clear the advisories that turned `cargo-deny` red:
   RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 in `serde_json`
   (1.0.154 → 1.0.157), and the yanked `serde`, `serde_core` and `serde_derive`

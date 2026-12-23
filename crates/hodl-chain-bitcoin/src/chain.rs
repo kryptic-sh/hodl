@@ -321,19 +321,8 @@ impl BitcoinChain {
         index: u32,
         params: &SendParams,
     ) -> Result<(UnsignedTx, Vec<PrivateKeyBytes>)> {
-        let fee_sats = match params.fee {
-            FeeRate::SatsPerVbyte { sats, .. } => {
-                let n_in = 1usize; // estimated before coin selection
-                let n_out = 2usize; // recipient + change
-                sats * estimate_vsize(n_in, n_out)
-            }
-            FeeRate::Custom { value, .. } => value,
-            FeeRate::Gwei { .. } => {
-                return Err(Error::Chain(
-                    "Gwei fee rate not applicable to Bitcoin".into(),
-                ));
-            }
-        };
+        // One input, a recipient and change, until coins are selected.
+        let fee_sats = checked_fee(&self.params, params.fee, 1, 2)?;
 
         let amount_sats = params.amount.atoms() as u64;
         let utxos = self.utxos_for(&params.from)?;
@@ -342,11 +331,7 @@ impl BitcoinChain {
         // Re-estimate fee with actual input count.
         let n_in = selected_utxos.len();
         let n_out = if change_sats > 0 { 2 } else { 1 };
-        let fee_sats = match params.fee {
-            FeeRate::SatsPerVbyte { sats, .. } => sats * estimate_vsize(n_in, n_out),
-            FeeRate::Custom { value, .. } => value,
-            _ => unreachable!(),
-        };
+        let fee_sats = checked_fee(&self.params, params.fee, n_in, n_out)?;
 
         // Re-run selection with refined fee.
         let (selected_utxos, change_sats) =
@@ -478,15 +463,7 @@ impl BitcoinChain {
         let amount_sats = params.amount.atoms() as u64;
 
         // Initial fee estimate (1 input, 2 outputs) to seed coin selection.
-        let initial_fee = match params.fee {
-            FeeRate::SatsPerVbyte { sats, .. } => sats * estimate_vsize(1, 2),
-            FeeRate::Custom { value, .. } => value,
-            FeeRate::Gwei { .. } => {
-                return Err(Error::Chain(
-                    "Gwei fee rate not applicable to Bitcoin".into(),
-                ));
-            }
-        };
+        let initial_fee = checked_fee(&self.params, params.fee, 1, 2)?;
 
         // Sort pool largest-first for greedy selection.
         pool.sort_by_key(|(u, _)| std::cmp::Reverse(u.value));
@@ -496,11 +473,7 @@ impl BitcoinChain {
 
         // Re-estimate fee with actual input count.
         let n_in = selected_utxos.len();
-        let fee_sats = match params.fee {
-            FeeRate::SatsPerVbyte { sats, .. } => sats * estimate_vsize(n_in, 2),
-            FeeRate::Custom { value, .. } => value,
-            _ => unreachable!(),
-        };
+        let fee_sats = checked_fee(&self.params, params.fee, n_in, 2)?;
 
         // Re-run selection with refined fee against the full pool (already sorted).
         let utxos_only2: Vec<Utxo> = pool.iter().map(|(u, _)| u.clone()).collect();
@@ -614,13 +587,8 @@ impl BitcoinChain {
         params: &SendParams,
         keys: &[PrivateKeyBytes],
     ) -> Result<SignedTx> {
-        let fee_sats = match params.fee {
-            FeeRate::SatsPerVbyte { sats, .. } => {
-                sats * estimate_vsize(utxos.len(), if utxos.len() == 1 { 1 } else { 2 })
-            }
-            FeeRate::Custom { value, .. } => value,
-            _ => return Err(Error::Chain("unsupported fee rate for Bitcoin".into())),
-        };
+        let n_out = if utxos.len() == 1 { 1 } else { 2 };
+        let fee_sats = checked_fee(&self.params, params.fee, utxos.len(), n_out)?;
 
         let amount_sats = params.amount.atoms() as u64;
         let (selected_utxos, change_sats) = select_coins(utxos.to_vec(), amount_sats, fee_sats)?;
@@ -885,6 +853,40 @@ impl Chain for BitcoinChain {
     }
 }
 
+/// The fee in satoshis of a transaction of `inputs` and `outputs` at `rate`,
+/// refused above the chain's ceilings.
+fn checked_fee(
+    params: &NetworkParams,
+    rate: FeeRate,
+    inputs: usize,
+    outputs: usize,
+) -> Result<u64> {
+    let fee = match rate {
+        FeeRate::SatsPerVbyte { sats, .. } => {
+            let max = params.max_sats_per_vbyte;
+            if sats > max {
+                return Err(Error::Chain(format!(
+                    "fee rate of {sats} sat/vB is above the limit of {max} sat/vB; not sending"
+                )));
+            }
+            sats.saturating_mul(estimate_vsize(inputs, outputs))
+        }
+        FeeRate::Custom { value, .. } => value,
+        FeeRate::Gwei { .. } => {
+            return Err(Error::Chain(
+                "Gwei fee rate not applicable to Bitcoin".into(),
+            ));
+        }
+    };
+    let max = params.max_fee_sats;
+    if fee > max {
+        return Err(Error::Chain(format!(
+            "fee of {fee} sat is above the limit of {max} sat; not sending"
+        )));
+    }
+    Ok(fee)
+}
+
 /// Convert a raw `btc_per_kb` value from `blockchain.estimatefee` into
 /// satoshis/vByte, applying a per-chain defensive fallback when the server
 /// returns ≤ 0 (bug, no data, or undefined behaviour).
@@ -921,6 +923,9 @@ fn apply_fee_fallback(btc_per_kb: f64, chain: ChainId) -> Result<u64> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod chain_tests {
