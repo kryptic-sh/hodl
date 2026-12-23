@@ -16,8 +16,8 @@ use crate::network::NetworkParams;
 use crate::prevtx::{UNREADABLE, output_of};
 use crate::psbt::{
     Outpoint, TxInput, TxOutput, build_psbt, decode_p2wpkh_address, estimate_vsize, hash160,
-    p2pkh_script, p2sh_p2wpkh_redeem_script, p2sh_script, p2wpkh_script, select_coins, sign_inputs,
-    sign_inputs_legacy_p2pkh, sign_inputs_p2sh_p2wpkh,
+    in_coins, p2pkh_script, p2sh_p2wpkh_redeem_script, p2sh_script, p2wpkh_script, select_coins,
+    select_for_send, sign_inputs, sign_inputs_legacy_p2pkh, sign_inputs_p2sh_p2wpkh,
 };
 
 /// Decode a recipient address string to a scriptPubKey for the given purpose.
@@ -326,7 +326,9 @@ impl BitcoinChain {
     ) -> Result<(UnsignedTx, Vec<PrivateKeyBytes>)> {
         check_sendable(self.params.chain_id)?;
         // One input, a recipient and change, until coins are selected.
-        let fee_sats = checked_fee(&self.params, params.fee, 1, 2)?;
+        let size =
+            |inputs, outputs: usize| estimate_vsize(self.purpose, inputs, &[22, 22][..outputs]);
+        let fee_sats = checked_fee(&self.params, params.fee, size(1, 2))?;
 
         let amount_sats = params.amount.atoms() as u64;
         let utxos = self.utxos_for(&params.from)?;
@@ -335,7 +337,7 @@ impl BitcoinChain {
         // Re-estimate fee with actual input count.
         let n_in = selected_utxos.len();
         let n_out = if change_sats > 0 { 2 } else { 1 };
-        let fee_sats = checked_fee(&self.params, params.fee, n_in, n_out)?;
+        let fee_sats = checked_fee(&self.params, params.fee, size(n_in, n_out))?;
 
         // Re-run selection with refined fee.
         let (selected_utxos, change_sats) =
@@ -446,6 +448,22 @@ impl BitcoinChain {
     ) -> Result<(Vec<Utxo>, Vec<InputHint>, u64)> {
         check_sendable(self.params.chain_id)?;
 
+        // Whatever cannot be sent is refused before a server is asked.
+        let recipient =
+            decode_address_to_script(params.to.as_str(), self.purpose, &self.params)?.len();
+        let amount_sats = u64::try_from(params.amount.atoms())
+            .map_err(|_| Error::Chain("amount is too large".into()))?;
+        let dust = self.params.dust_sats(recipient);
+        if amount_sats < dust {
+            let chain = self.params.chain_id;
+            return Err(Error::Chain(format!(
+                "an amount of {} is below the smallest output {} relays, {}; not sending",
+                in_coins(amount_sats, chain),
+                chain.display_name(),
+                in_coins(dust, chain)
+            )));
+        }
+
         // The walk of the balance scan, so that what is shown can be spent:
         // change comes back on the change branch.
         let used = self.scan_used_addresses(seed, account, gap_limit)?.used;
@@ -473,35 +491,28 @@ impl BitcoinChain {
             ));
         }
 
-        let amount_sats = params.amount.atoms() as u64;
-
-        // Initial fee estimate (1 input, 2 outputs) to seed coin selection.
-        let initial_fee = checked_fee(&self.params, params.fee, 1, 2)?;
-
         // Sort pool largest-first for greedy selection.
         pool.sort_by_key(|(u, _)| std::cmp::Reverse(u.value));
-        let utxos_only: Vec<Utxo> = pool.iter().map(|(u, _)| u.clone()).collect();
 
-        let (selected_utxos, _) = select_coins(utxos_only, amount_sats, initial_fee)?;
+        let change_len = purpose_script(self.purpose, &[0; 20]).len();
+        let fee = |inputs, with_change: bool| {
+            let outputs = [recipient, change_len];
+            let outputs = &outputs[..1 + usize::from(with_change)];
+            let size = estimate_vsize(self.purpose, inputs, outputs);
+            checked_fee(&self.params, params.fee, size)
+        };
+        let (count, fee_sats, change_sats) = select_for_send(
+            pool.iter().map(|(u, _)| u.value),
+            amount_sats,
+            self.params.dust_sats(change_len),
+            fee,
+            self.params.chain_id,
+        )?;
+        // What is too small to be change is fee on top of the rate's.
+        check_total_fee(&self.params, fee_sats)?;
 
-        // Re-estimate fee with actual input count.
-        let n_in = selected_utxos.len();
-        let fee_sats = checked_fee(&self.params, params.fee, n_in, 2)?;
-
-        // Re-run selection with refined fee against the full pool (already sorted).
-        let utxos_only2: Vec<Utxo> = pool.iter().map(|(u, _)| u.clone()).collect();
-        let (selected_utxos, change_sats) = select_coins(utxos_only2, amount_sats, fee_sats)?;
-
-        // Pair each selected UTXO back to its hint (by txid+vout identity).
-        let mut selected_hints: Vec<InputHint> = Vec::with_capacity(selected_utxos.len());
-        for sel in &selected_utxos {
-            let hint = pool
-                .iter()
-                .find(|(u, _)| u.tx_hash == sel.tx_hash && u.tx_pos == sel.tx_pos)
-                .map(|(_, h)| h.clone())
-                .ok_or_else(|| Error::Chain("selected UTXO lost hint".into()))?;
-            selected_hints.push(hint);
-        }
+        let (selected_utxos, selected_hints): (Vec<Utxo>, Vec<InputHint>) =
+            pool.into_iter().take(count).unzip();
 
         // Here rather than at signing, so that a refusal is reported before
         // anything could have been sent. The txid each coin is named by holds
@@ -607,7 +618,8 @@ impl BitcoinChain {
     ) -> Result<SignedTx> {
         check_sendable(self.params.chain_id)?;
         let n_out = if utxos.len() == 1 { 1 } else { 2 };
-        let fee_sats = checked_fee(&self.params, params.fee, utxos.len(), n_out)?;
+        let size = estimate_vsize(self.purpose, utxos.len(), &[22, 22][..n_out]);
+        let fee_sats = checked_fee(&self.params, params.fee, size)?;
 
         let amount_sats = params.amount.atoms() as u64;
         let (selected_utxos, change_sats) = select_coins(utxos.to_vec(), amount_sats, fee_sats)?;
@@ -969,14 +981,9 @@ pub fn check_sendable(chain: ChainId) -> Result<()> {
     Ok(())
 }
 
-/// The fee in satoshis of a transaction of `inputs` and `outputs` at `rate`,
-/// refused above the chain's ceilings.
-fn checked_fee(
-    params: &NetworkParams,
-    rate: FeeRate,
-    inputs: usize,
-    outputs: usize,
-) -> Result<u64> {
+/// The fee in satoshis of a transaction of `vsize` bytes at `rate`, refused
+/// above the chain's ceilings.
+fn checked_fee(params: &NetworkParams, rate: FeeRate, vsize: u64) -> Result<u64> {
     let fee = match rate {
         FeeRate::SatsPerVbyte { sats, .. } => {
             let max = params.max_sats_per_vbyte;
@@ -985,7 +992,7 @@ fn checked_fee(
                     "fee rate of {sats} sat/vB is above the limit of {max} sat/vB; not sending"
                 )));
             }
-            sats.saturating_mul(estimate_vsize(inputs, outputs))
+            sats.saturating_mul(vsize)
         }
         FeeRate::Custom { value, .. } => value,
         FeeRate::Gwei { .. } => {
@@ -994,13 +1001,19 @@ fn checked_fee(
             ));
         }
     };
+    check_total_fee(params, fee)?;
+    Ok(fee)
+}
+
+/// Refuse a fee above the chain's ceiling on the whole of it.
+fn check_total_fee(params: &NetworkParams, fee: u64) -> Result<()> {
     let max = params.max_fee_sats;
     if fee > max {
         return Err(Error::Chain(format!(
             "fee of {fee} sat is above the limit of {max} sat; not sending"
         )));
     }
-    Ok(fee)
+    Ok(())
 }
 
 /// Convert a raw `btc_per_kb` value from `blockchain.estimatefee` into

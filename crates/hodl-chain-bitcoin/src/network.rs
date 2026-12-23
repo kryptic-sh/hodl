@@ -32,6 +32,16 @@ const BITCOIN_CASH_MAX_FEE_SATS: u64 = COIN / 10;
 const NAVIO_MAX_SATS_PER_VBYTE: u64 = 10_000;
 const NAVIO_MAX_FEE_SATS: u64 = 10 * COIN;
 
+// The smallest outputs that nodes relay, "dust" below: the fee to make and
+// spend one at a rate of this many satoshis per byte.
+const DUST_SATS_PER_BYTE: u64 = 3;
+const LITECOIN_DUST_SATS_PER_BYTE: u64 = 30;
+/// Dogecoin sets an amount instead.
+const DOGECOIN_MIN_OUTPUT_SATS: u64 = COIN / 100;
+
+/// The length of a P2WPKH script.
+const P2WPKH_SCRIPT_LEN: usize = 22;
+
 /// Per-network constants that parameterize the Bitcoin-family implementation.
 ///
 /// Adding a new Bitcoin-derivative chain (LTC, DOGE, etc.) requires only a new
@@ -54,6 +64,10 @@ pub struct NetworkParams {
     pub max_sats_per_vbyte: u64,
     /// The most a send may pay in fees, in all.
     pub max_fee_sats: u64,
+    /// The rate that decides which outputs are dust.
+    pub dust_sats_per_byte: u64,
+    /// An output below this is dust whatever its size.
+    pub min_output_sats: u64,
 }
 
 impl NetworkParams {
@@ -66,6 +80,8 @@ impl NetworkParams {
         default_electrum_tls_port: 50002,
         max_sats_per_vbyte: BITCOIN_MAX_SATS_PER_VBYTE,
         max_fee_sats: BITCOIN_MAX_FEE_SATS,
+        dust_sats_per_byte: DUST_SATS_PER_BYTE,
+        min_output_sats: 0,
     };
 
     pub const BITCOIN_TESTNET: Self = Self {
@@ -77,6 +93,8 @@ impl NetworkParams {
         default_electrum_tls_port: 60002,
         max_sats_per_vbyte: BITCOIN_MAX_SATS_PER_VBYTE,
         max_fee_sats: BITCOIN_MAX_FEE_SATS,
+        dust_sats_per_byte: DUST_SATS_PER_BYTE,
+        min_output_sats: 0,
     };
 
     /// Litecoin mainnet. Supports BIP-44/49/84 (MWEB is post-v1, omitted here).
@@ -89,6 +107,8 @@ impl NetworkParams {
         default_electrum_tls_port: 50002,
         max_sats_per_vbyte: LITECOIN_MAX_SATS_PER_VBYTE,
         max_fee_sats: LITECOIN_MAX_FEE_SATS,
+        dust_sats_per_byte: LITECOIN_DUST_SATS_PER_BYTE,
+        min_output_sats: 0,
     };
 
     /// Dogecoin mainnet.
@@ -105,6 +125,8 @@ impl NetworkParams {
         default_electrum_tls_port: 50002,
         max_sats_per_vbyte: DOGECOIN_MAX_SATS_PER_VBYTE,
         max_fee_sats: DOGECOIN_MAX_FEE_SATS,
+        dust_sats_per_byte: 0,
+        min_output_sats: DOGECOIN_MIN_OUTPUT_SATS,
     };
 
     /// Bitcoin Cash mainnet. Uses CashAddr encoding (not legacy base58check).
@@ -121,6 +143,8 @@ impl NetworkParams {
         default_electrum_tls_port: 50002,
         max_sats_per_vbyte: BITCOIN_CASH_MAX_SATS_PER_VBYTE,
         max_fee_sats: BITCOIN_CASH_MAX_FEE_SATS,
+        dust_sats_per_byte: DUST_SATS_PER_BYTE,
+        min_output_sats: 0,
     };
 
     /// Navio (NAV) mainnet — the chain that succeeded NavCoin.
@@ -159,5 +183,40 @@ impl NetworkParams {
         default_electrum_tls_port: 40002,
         max_sats_per_vbyte: NAVIO_MAX_SATS_PER_VBYTE,
         max_fee_sats: NAVIO_MAX_FEE_SATS,
+        dust_sats_per_byte: DUST_SATS_PER_BYTE,
+        min_output_sats: 0,
     };
+
+    /// The smallest output with a script of `script_len` bytes that nodes
+    /// relay, in satoshis.
+    pub fn dust_sats(&self, script_len: usize) -> u64 {
+        // The bytes of the output and of the input that would spend it, which
+        // is shorter for a witness program.
+        let spend = if script_len == P2WPKH_SCRIPT_LEN {
+            67
+        } else {
+            148
+        };
+        let bytes = 9 + script_len as u64 + spend;
+        (bytes * self.dust_sats_per_byte).max(self.min_output_sats)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The figures of Bitcoin Core, Litecoin Core and Dogecoin Core.
+    #[test]
+    fn dust_limits_are_those_the_nodes_use() {
+        let bitcoin = NetworkParams::BITCOIN_MAINNET;
+        // P2WPKH, P2SH and P2PKH.
+        assert_eq!(
+            [22, 23, 25].map(|len| bitcoin.dust_sats(len)),
+            [294, 540, 546]
+        );
+        assert_eq!(NetworkParams::BITCOIN_CASH_MAINNET.dust_sats(25), 546);
+        assert_eq!(NetworkParams::LITECOIN_MAINNET.dust_sats(22), 2_940);
+        assert_eq!(NetworkParams::DOGECOIN_MAINNET.dust_sats(25), 1_000_000);
+    }
 }

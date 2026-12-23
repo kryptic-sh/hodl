@@ -2,17 +2,8 @@
 //!
 //! Scope: segwit-v0 P2WPKH and legacy P2PKH (BIP-44) inputs and outputs.
 //!
-//! vsize estimate (all segwit-v0 P2WPKH):
-//!   overhead = 41 vB  (version 4B + segwit marker/flag 1/2B scale → 0.5B
-//!                       + locktime 4B + vin/vout counts 1B each, overhead
-//!                       works out to ~41 after witness discount rounding)
-//!   per input  ≈ 68 vB  (outpoint 36 + sequence 4 + scriptSig empty 1
-//!                         + witness: 2 items, sig ~72 + pubkey 33 = ~107
-//!                         → 107/4 discount + 41 base = ~68)
-//!   per output ≈ 31 vB  (value 8 + scriptPubKey P2WPKH 22 + varint 1)
-//!
-//! These constants are documented approximations suitable for fee estimation;
-//! the actual witness sizes can vary by a byte or two.
+//! The size estimate for fees is [`estimate_vsize`]: it follows the kind of
+//! input the purpose spends and the length of each output's script.
 
 use hodl_core::ChainId;
 use hodl_core::error::{Error, Result};
@@ -24,12 +15,30 @@ use crate::electrum::Utxo;
 
 // ── vsize constants ────────────────────────────────────────────────────────
 
-pub const VSIZE_OVERHEAD: u64 = 41;
-pub const VSIZE_PER_INPUT: u64 = 68;
-pub const VSIZE_PER_OUTPUT: u64 = 31;
+// An input, with the longest signature that signing gives.
+const P2WPKH_INPUT_VSIZE: u64 = 68;
+const P2SH_P2WPKH_INPUT_VSIZE: u64 = 91;
+const P2PKH_INPUT_VSIZE: u64 = 148;
+/// Version, locktime, the two counts and the segwit marker and flag, the last
+/// two at a quarter of their size, rounded up.
+const SEGWIT_OVERHEAD_VSIZE: u64 = 11;
+/// Version, locktime and the two counts.
+const LEGACY_OVERHEAD_VSIZE: u64 = 10;
 
-pub fn estimate_vsize(n_inputs: usize, n_outputs: usize) -> u64 {
-    VSIZE_OVERHEAD + VSIZE_PER_INPUT * n_inputs as u64 + VSIZE_PER_OUTPUT * n_outputs as u64
+/// The virtual size in bytes of a transaction spending `n_inputs` coins of
+/// `purpose` to outputs with scripts of `output_script_lens` bytes. The signed
+/// transaction is no larger, so its fee is never under the rate asked.
+pub fn estimate_vsize(purpose: Purpose, n_inputs: usize, output_script_lens: &[usize]) -> u64 {
+    let (overhead, per_input) = match purpose {
+        Purpose::Bip44 => (LEGACY_OVERHEAD_VSIZE, P2PKH_INPUT_VSIZE),
+        Purpose::Bip49 => (SEGWIT_OVERHEAD_VSIZE, P2SH_P2WPKH_INPUT_VSIZE),
+        Purpose::Bip84 | Purpose::Bip86 => (SEGWIT_OVERHEAD_VSIZE, P2WPKH_INPUT_VSIZE),
+    };
+    // From 253 inputs on, their count takes two bytes more.
+    let long_count = if n_inputs < 0xfd { 0 } else { 2 };
+    // Each output is its value, a byte of length and its script.
+    let outputs: u64 = output_script_lens.iter().map(|&len| 9 + len as u64).sum();
+    overhead + long_count + per_input * n_inputs as u64 + outputs
 }
 
 // ── Coin selection ─────────────────────────────────────────────────────────
@@ -61,6 +70,62 @@ pub fn select_coins(
     }
 
     Err(Error::Chain("insufficient funds".into()))
+}
+
+/// Largest-first selection for a send of `amount` from coins holding `values`,
+/// largest first. `fee` gives the fee of a transaction of so many inputs, with
+/// or without an output for change. Returns how many of the first coins are
+/// spent, the fee and the change. Change below `min_change` would not be
+/// relayed: it is part of the fee instead. A refusal for lack of funds names
+/// the most that can be sent, in coins of `chain`.
+pub(crate) fn select_for_send(
+    values: impl IntoIterator<Item = u64>,
+    amount: u64,
+    min_change: u64,
+    fee: impl Fn(usize, bool) -> Result<u64>,
+    chain: ChainId,
+) -> Result<(usize, u64, u64)> {
+    let mut total = 0u64;
+    // A coin worth less than its own input adds to the fee more than to the
+    // sum, so the most may be had without the last of them.
+    let mut most = None;
+    let mut inputs = 0;
+    for value in values {
+        inputs += 1;
+        total = total
+            .checked_add(value)
+            .ok_or_else(|| Error::Chain("the coins' values overflow".into()))?;
+        if let Ok(fee) = fee(inputs, false) {
+            most = most.max(total.checked_sub(fee));
+        }
+        let Some(rest) = total.checked_sub(amount) else {
+            continue;
+        };
+        let with_change = fee(inputs, true)?;
+        if let Some(change) = rest.checked_sub(with_change)
+            && change >= min_change
+        {
+            return Ok((inputs, with_change, change));
+        }
+        // With no output for change, all that is left over is fee.
+        if rest >= fee(inputs, false)? {
+            return Ok((inputs, rest, 0));
+        }
+    }
+    Err(Error::Chain(match most {
+        Some(most) => format!(
+            "insufficient funds: at this fee the most to send is {}",
+            in_coins(most, chain)
+        ),
+        None => "insufficient funds".into(),
+    }))
+}
+
+/// `sats` as an amount of coins of `chain`, for a message.
+pub(crate) fn in_coins(sats: u64, chain: ChainId) -> String {
+    let coin = 10u64.pow(chain.decimals());
+    let width = chain.decimals() as usize;
+    format!("{}.{:0width$} {}", sats / coin, sats % coin, chain.ticker())
 }
 
 // ── Script helpers ─────────────────────────────────────────────────────────
@@ -876,9 +941,76 @@ mod tests {
 
     #[test]
     fn vsize_estimate_single_in_two_out() {
-        let v = estimate_vsize(1, 2);
-        // 41 + 68 + 31*2 = 171
-        assert_eq!(v, 171);
+        // The well-known size of one P2WPKH input and two outputs.
+        assert_eq!(estimate_vsize(Purpose::Bip84, 1, &[22, 22]), 141);
+    }
+
+    #[test]
+    fn a_segwit_estimate_covers_the_signed_transaction() {
+        for count in [1usize, 2, 10, 200] {
+            let (inputs, keys): (Vec<TxInput>, Vec<[u8; 32]>) = (0..count)
+                .map(|_| {
+                    let (key, input) = make_legacy_input(0x52);
+                    (input, key)
+                })
+                .unzip();
+            let outputs: Vec<TxOutput> = (0..2)
+                .map(|_| TxOutput {
+                    script_pubkey: p2wpkh_script(&[9; 20]),
+                    value_sats: 1,
+                })
+                .collect();
+            let signed = sign_inputs(&inputs, &outputs, &keys).unwrap();
+            // Weight: the bytes outside the witness four times, the rest once.
+            // Outside are version, locktime, the counts, the inputs with empty
+            // scripts and the outputs.
+            let stripped = 10 + 41 * count + 31 * outputs.len();
+            let actual = (3 * stripped + signed.len()).div_ceil(4) as u64;
+            let estimate = estimate_vsize(Purpose::Bip84, count, &[22, 22]);
+            assert!(actual <= estimate, "{count}: {actual} > {estimate}");
+            assert!(estimate - actual <= count as u64, "{count}: {actual}");
+        }
+    }
+
+    #[test]
+    fn the_most_to_send_leaves_out_a_coin_not_worth_spending() {
+        // At 50 sat/vB an input costs more than the 500 sat of the second coin.
+        let fee = |inputs, with_change: bool| {
+            let outputs = [22, 22];
+            let outputs = &outputs[..1 + usize::from(with_change)];
+            Ok(50 * estimate_vsize(Purpose::Bip84, inputs, outputs))
+        };
+        let select = |amount| select_for_send([100_000, 500], amount, 294, fee, ChainId::Bitcoin);
+        assert_eq!(select(94_500).unwrap(), (1, 5_500, 0));
+        let why = select(94_501).unwrap_err().to_string();
+        assert!(why.ends_with("the most to send is 0.00094500 BTC"), "{why}");
+    }
+
+    #[test]
+    fn a_legacy_estimate_covers_the_signed_transaction() {
+        // The well-known size of one P2PKH input and two outputs.
+        assert_eq!(estimate_vsize(Purpose::Bip44, 1, &[25, 25]), 226);
+        for count in [1usize, 2, 10, 300] {
+            let (inputs, keys): (Vec<TxInput>, Vec<[u8; 32]>) = (0..count)
+                .map(|_| {
+                    let (key, input) = make_legacy_input(0x52);
+                    (input, key)
+                })
+                .unzip();
+            let outputs: Vec<TxOutput> = (0..2)
+                .map(|_| TxOutput {
+                    script_pubkey: p2pkh_script(&[9; 20]),
+                    value_sats: 1,
+                })
+                .collect();
+            let signed =
+                sign_inputs_legacy_p2pkh(ChainId::Dogecoin, &inputs, &outputs, &keys).unwrap();
+            let estimate = estimate_vsize(Purpose::Bip44, count, &[25, 25]);
+            let actual = signed.len() as u64;
+            // A signature can be a byte or two short of the longest.
+            assert!(actual <= estimate, "{count}: {actual} > {estimate}");
+            assert!(estimate - actual <= 3 * count as u64, "{count}: {actual}");
+        }
     }
 
     #[test]

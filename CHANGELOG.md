@@ -13,6 +13,15 @@ and this project adheres to
 - hodl spends its own change on Bitcoin, Litecoin, Dogecoin and Bitcoin Cash. It
   collected coins from receive addresses only, so change showed in the balance
   and could not be sent. Change already in your wallet can now be spent.
+- Dogecoin and Bitcoin Cash fees are worked out from the size of the transaction
+  they are paid for. They came out well under the rate asked, so a send could
+  stay unconfirmed or be refused by the network.
+- Bitcoin and Litecoin sends no longer pay up to about a fifth more than the fee
+  rate asked: every transaction was taken for larger than it is.
+- A send that leaves less change than the network relays now pays it as fee
+  rather than building a transaction that is refused, the whole balance can be
+  sent without a change output, and an amount too small to relay is refused.
+  "Insufficient funds" names the most that can be sent.
 
 ## [0.8.0] - 2026-12-23
 

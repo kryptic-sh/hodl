@@ -267,7 +267,8 @@ fn a_coin_borne_out_by_its_previous_transaction_is_spent_on_each_legacy_chain() 
         let built = build(&chain, 100_000_000, rate(10));
         let (coins, change) = built.unwrap_or_else(|e| panic!("{chain_id:?}: {e}"));
         assert_eq!(coins.len(), 1);
-        assert_eq!(change, HELD - 100_000_000 - 10 * estimate_vsize(1, 2));
+        // One P2PKH input and two outputs take 226 bytes.
+        assert_eq!(change, HELD - 100_000_000 - 10 * 226);
     }
 }
 
@@ -462,5 +463,103 @@ fn a_coin_on_the_change_branch_is_spent() {
             .unwrap();
         // Signed with the change address's key.
         assert!(signed.raw.windows(33).any(|w| w == pubkey), "{chain_id:?}");
+    }
+}
+
+/// A wallet of `coins` coins of [`HELD`] each, on the first address.
+fn holding(params: &NetworkParams, coins: u32) -> BitcoinChain {
+    let purpose = BitcoinChain::default_send_purpose(params.chain_id);
+    let (txid, raw) = previous(&own_script(params, purpose), HELD, coins as usize);
+    let server = Server {
+        coins: (0..coins).map(|i| coin(&txid, i, HELD)).collect(),
+        previous: HashMap::from([(txid, raw)]),
+        ..Server::default()
+    };
+    connect(params.clone(), server)
+}
+
+/// The fee of a send from [`holding`] is at least the rate times the size of
+/// what is signed.
+#[test]
+fn a_legacy_send_pays_the_rate_for_its_size() {
+    for (params, per_byte) in [
+        (NetworkParams::DOGECOIN_MAINNET, 1_000),
+        (NetworkParams::BITCOIN_CASH_MAINNET, 2),
+    ] {
+        let chain_id = params.chain_id;
+        for count in [1u32, 10] {
+            let chain = holding(&params, count);
+            let amount = HELD * u64::from(count) - HELD / 2;
+            let to = derive_address(&SEED, chain.purpose, &params, 0, 0, 5).unwrap();
+            let send = SendParams {
+                from: Address::new(String::new(), chain_id),
+                to: Address::new(to, chain_id),
+                amount: Amount::from_atoms(amount.into(), chain_id),
+                fee: rate(per_byte),
+            };
+            let (coins, hints, change) = chain
+                .build_tx_multi_source(&SEED, 0, &send, false, 1)
+                .unwrap();
+            assert_eq!(coins.len(), count as usize);
+            let fee = HELD * u64::from(count) - amount - change;
+            let signed = chain
+                .sign_multi_source(&SEED, 0, &send, false, &hints, &coins, change)
+                .unwrap();
+            let paid_for = fee / per_byte;
+            let size = signed.raw.len() as u64;
+            assert!(
+                size <= paid_for,
+                "{chain_id:?} {count}: {size} > {paid_for}"
+            );
+            assert!(
+                paid_for - size <= 3 * u64::from(count),
+                "{chain_id:?} {count}"
+            );
+        }
+    }
+}
+
+#[test]
+fn change_too_small_to_relay_is_paid_as_fee() {
+    let params = NetworkParams::DOGECOIN_MAINNET;
+    let dust = 1_000_000;
+    // At 1,000 a byte, with change and without it.
+    let (with_change, without) = (226_000, 192_000);
+    for (amount, change) in [
+        (HELD - with_change - dust, dust),
+        (HELD - with_change - dust + 1, 0),
+        // All there is.
+        (HELD - without, 0),
+    ] {
+        let built = build(&holding(&params, 1), amount, rate(1_000));
+        let (coins, got) = built.unwrap_or_else(|e| panic!("{amount}: {e}"));
+        assert_eq!((coins.len(), got), (1, change), "{amount}");
+    }
+    let why = build(&holding(&params, 1), HELD - without + 1, rate(1_000))
+        .unwrap_err()
+        .to_string();
+    // `HELD` less `without`, in coins.
+    let most = "the most to send is 4.99808000 DOGE";
+    assert!(why.contains(most), "{why}");
+}
+
+#[test]
+fn an_amount_too_small_to_relay_is_refused_before_any_server_is_asked() {
+    for (params, dust, said) in [
+        (NetworkParams::BITCOIN_MAINNET, 294, "0.00000294 BTC"),
+        (
+            NetworkParams::DOGECOIN_MAINNET,
+            1_000_000,
+            "0.01000000 DOGE",
+        ),
+    ] {
+        // Nothing to read, so that a request would fail with another message.
+        let unused = Box::new(std::io::Cursor::new(Vec::new()));
+        let chain = BitcoinChain::new(params, ElectrumClient::from_transport(unused));
+        for amount in [0, dust - 1] {
+            let why = build(&chain, amount, rate(10)).unwrap_err().to_string();
+            assert!(why.contains("below the smallest output"), "{why}");
+            assert!(why.contains(said), "{why}");
+        }
     }
 }
