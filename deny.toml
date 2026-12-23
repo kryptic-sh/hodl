@@ -47,7 +47,7 @@ allow-wildcard-paths = true
 #   0.9, ring uses getrandom 0.2, and hkdf 0.12 uses hmac 0.12. argon2,
 #   chacha20poly1305 (whose chacha20 0.9 sits beside rand 0.10's 0.10)
 #   and bls12_381 0.9 (ff and group 0.14) have releases on the new
-#   generation; docs/backlog.md tracks moving them.
+#   generation; docs/backlog/rustcrypto-generations.md tracks moving them.
 # - signal-hook 0.3: crossterm 0.29 (its latest), which hodl reads the
 #   terminal through, beside ttyr's 0.4 under the hjkl -tui crates.
 skip = [
