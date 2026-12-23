@@ -49,6 +49,9 @@ and this project adheres to
   typed, and an amount below the smallest unit made a send of nothing. More
   decimals than the coin has are now refused, not rounded. The Send screen shows
   the balance in coins rather than in the smallest unit.
+- `electrum3.cipig.net` is no longer a default server for Litecoin or Dogecoin:
+  the name no longer resolves. A `config.toml` saved from Settings still lists
+  it; remove it there.
 
 ### Security
 

@@ -344,7 +344,6 @@ fn default_chains() -> HashMap<ChainId, ChainConfig> {
         cc(vec![
             ssl("electrum1.cipig.net", 20063),
             ssl("electrum2.cipig.net", 20063),
-            ssl("electrum3.cipig.net", 20063),
             ssl("backup.electrum-ltc.org", 50002),
             ssl("litecoin.stackwallet.com", 20063),
         ]),
@@ -365,7 +364,6 @@ fn default_chains() -> HashMap<ChainId, ChainConfig> {
             ssl("dogecoin.stackwallet.com", 50022),
             ssl("electrum1.cipig.net", 20060),
             ssl("electrum2.cipig.net", 20060),
-            ssl("electrum3.cipig.net", 20060),
             ssl("doge.aftrek.org", 50002),
         ]),
     );
@@ -514,6 +512,16 @@ mod tests {
                     }
                     other => panic!("{chain:?} default must be Electrum, got {other:?}"),
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn no_default_is_a_server_whose_name_is_gone() {
+        for chain in Config::default().chains.values() {
+            for endpoint in &chain.endpoints {
+                let listed = format!("{endpoint:?}");
+                assert!(!listed.contains("electrum3.cipig.net"), "{listed}");
             }
         }
     }
