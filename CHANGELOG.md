@@ -44,6 +44,11 @@ and this project adheres to
   the first account, and have not been tried on a live network yet.
 - A contact whose address holds non-ASCII characters no longer crashes the Send
   screen's address book.
+- A typed amount is read exactly. It went through floating point, so with 18
+  decimals 1.1 came out a little more than 1.1, a whole balance could not be
+  typed, and an amount below the smallest unit made a send of nothing. More
+  decimals than the coin has are now refused, not rounded. The Send screen shows
+  the balance in coins rather than in the smallest unit.
 
 ### Security
 

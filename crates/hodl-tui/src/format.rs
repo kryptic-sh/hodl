@@ -1,4 +1,4 @@
-//! Shared amount-formatting helpers for the TUI.
+//! Shared amount formatting and parsing helpers for the TUI.
 
 use hodl_core::ChainId;
 
@@ -31,6 +31,35 @@ pub fn format_token(atoms: u128, decimals: u8, symbol: &str) -> String {
     let whole = atoms / scale;
     let frac = atoms % scale;
     format!("{whole}.{frac:0width$} {symbol}", width = decimals as usize)
+}
+
+/// Read a typed amount of a coin with `decimals` places into its smallest unit.
+/// Only digits with at most one dot are taken, nothing is rounded, and the
+/// amount is above zero.
+pub(crate) fn parse_amount(text: &str, decimals: u32) -> Result<u128, String> {
+    if text.is_empty() {
+        return Err("amount cannot be empty".into());
+    }
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole) || !digits(fraction) || (whole.is_empty() && fraction.is_empty()) {
+        return Err(format!("'{text}' is not a valid decimal amount"));
+    }
+    let Some(padding) = (decimals as usize).checked_sub(fraction.len()) else {
+        return Err(format!("an amount has at most {decimals} decimals"));
+    };
+    let atoms = whole
+        .bytes()
+        .chain(fraction.bytes())
+        .chain(std::iter::repeat_n(b'0', padding))
+        .try_fold(0u128, |atoms, digit| {
+            atoms.checked_mul(10)?.checked_add(u128::from(digit - b'0'))
+        })
+        .ok_or_else(|| format!("'{text}' is too large an amount"))?;
+    if atoms == 0 {
+        return Err("amount must be > 0".into());
+    }
+    Ok(atoms)
 }
 
 #[cfg(test)]
@@ -96,5 +125,41 @@ mod tests {
     fn token_large_whole() {
         // 1_234_000_000 atoms with 6 decimals = 1234.000000
         assert_eq!(format_token(1_234_000_000, 6, "USDC"), "1234.000000 USDC");
+    }
+
+    #[test]
+    fn a_typed_amount_is_read_exactly() {
+        for (text, decimals, atoms) in [
+            ("1.1", 18, 1_100_000_000_000_000_000),
+            ("0.000000000000000001", 18, 1),
+            ("0.00000001", 8, 1),
+            ("21000000", 8, 2_100_000_000_000_000),
+            ("0.12345678", 8, 12_345_678),
+            (".5", 8, 50_000_000),
+            ("5.", 8, 500_000_000),
+            // The largest there is.
+            ("340282366920938463463.374607431768211455", 18, u128::MAX),
+        ] {
+            assert_eq!(parse_amount(text, decimals), Ok(atoms), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_amount_that_would_have_to_be_rounded_or_guessed_is_refused() {
+        for (text, decimals) in [
+            ("0.000000001", 8),
+            ("1.000000000", 8),
+            ("0.0000000000000000001", 18),
+        ] {
+            let why = parse_amount(text, decimals).unwrap_err();
+            assert!(why.contains("decimals"), "{text}: {why}");
+        }
+        for text in [
+            "", ".", "0", "0.0", "-1", "+1", "1e3", "1,5", "1.2.3", " 1", "1 ", "inf", "NaN",
+        ] {
+            assert!(parse_amount(text, 8).is_err(), "{text:?}");
+        }
+        // One past the largest there is.
+        assert!(parse_amount("340282366920938463463.374607431768211456", 18).is_err());
     }
 }

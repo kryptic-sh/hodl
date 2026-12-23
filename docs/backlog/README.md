@@ -19,7 +19,6 @@ deletes its file and its line.
 
 ## Chains and sending
 
-- [Amounts go through `f64`](amounts-through-f64.md)
 - [Ethereum and BSC balances are capped at 64 bits](evm-balance-cap.md)
 - [Ethereum and BSC have no fee tiers and no custom fee](evm-fee-tiers.md)
 - [Ethereum and BSC send from the first account only](evm-send-first-account.md)

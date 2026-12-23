@@ -6,9 +6,6 @@ All in `crates/hodl-tui/src`, found by reading; none reproduced by running hodl.
 
 - `draw_result` (`send.rs`) shows a `mempool.space` link for every chain's
   transaction.
-- `make_send_form` (`send.rs`) shows the balance in the smallest unit beside the
-  coin's ticker in the amount's "max" placeholder, and so does the form's title
-  with "atoms".
 - The send form's fee tier starts on Slow, the first of `FEE_TIERS` (`send.rs`),
   while `fee_target_blocks` falls back to Normal.
 - `draw_add_form` (`address_book.rs`) draws the hint in the same row as the

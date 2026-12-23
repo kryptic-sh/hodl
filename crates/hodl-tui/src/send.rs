@@ -65,6 +65,7 @@ use hodl_wallet::UnlockedWallet;
 
 use crate::active_chain::{ActiveChain, PreparedSend, SendOpts};
 use crate::broadcasts::{BroadcastOutcome, PendingBroadcast};
+use crate::format::{format_amount, parse_amount};
 use crate::help::{HelpAction, HelpOverlay};
 use crate::retry::{self, MAX_ATTEMPTS as MAX_SEND_ATTEMPTS};
 use crate::tofu_overlay::{TofuAction, TofuOverlay, trust_new};
@@ -254,16 +255,10 @@ fn validate_base58_shape(s: &str) -> std::result::Result<Vec<u8>, String> {
     Ok(decoded)
 }
 
-/// Validate an amount string: positive decimal number of BTC.
-pub fn validate_amount(s: &str) -> std::result::Result<(), String> {
-    if s.is_empty() {
-        return Err("amount cannot be empty".into());
-    }
-    match s.parse::<f64>() {
-        Ok(v) if v > 0.0 => Ok(()),
-        Ok(_) => Err("amount must be > 0".into()),
-        Err(_) => Err(format!("'{s}' is not a valid decimal amount")),
-    }
+/// Validate an amount of a coin with `decimals` places: a positive decimal
+/// number with no more places than that.
+pub fn validate_amount(s: &str, decimals: u32) -> std::result::Result<(), String> {
+    parse_amount(s, decimals).map(drop)
 }
 
 /// Validate a custom sat/vB rate: positive integer.
@@ -740,19 +735,18 @@ impl SendState {
         }
 
         let amount_str = self.field_text(FIELD_AMOUNT);
-        let amount_val: f64 = match amount_str.parse() {
-            Ok(v) if v > 0.0 => v,
-            _ => {
-                self.phase = Phase::Error("invalid amount".into());
+        let amount_atoms = match parse_amount(&amount_str, self.chain.decimals()) {
+            Ok(atoms) => atoms,
+            Err(e) => {
+                self.phase = Phase::Error(format!("amount: {e}"));
                 return;
             }
         };
-        let amount_atoms = chain_amount_atoms(self.chain, amount_val);
 
-        if amount_atoms > self.total_balance_sats as u128 {
+        if amount_atoms > u128::from(self.total_balance_sats) {
             self.phase = Phase::Error(format!(
                 "amount exceeds balance ({} available)",
-                self.total_balance_sats
+                format_amount(self.total_balance_sats, self.chain)
             ));
             return;
         }
@@ -1149,14 +1143,15 @@ fn make_send_form(chain: ChainId, balance_atoms: u64) -> Form {
     // Inline form validator; closes over chain. Authoritative check is in start_build.
     recipient_field.validator = Some(mk_validator(move |s| validate_recipient(s, chain)));
 
-    let amount_placeholder = format!("0.0 (max {} {})", balance_atoms, chain.ticker());
+    let amount_placeholder = format!("0.0 (max {})", format_amount(balance_atoms, chain));
     let mut amount_field = TextFieldEditor::with_meta(
         FieldMeta::new(format!("amount ({})", chain.ticker()))
             .required(true)
             .placeholder(amount_placeholder),
         1,
     );
-    amount_field.validator = Some(mk_validator(validate_amount));
+    let decimals = chain.decimals();
+    amount_field.validator = Some(mk_validator(move |s| validate_amount(s, decimals)));
 
     let custom = takes_custom_fee(chain);
     let tiers = if custom {
@@ -1388,10 +1383,10 @@ pub fn draw(f: &mut ratatui::Frame, state: &mut SendState) {
 fn draw_form_phase(f: &mut ratatui::Frame, area: Rect, state: &mut SendState) {
     let block = Block::default()
         .title(format!(
-            " hodl • Send {} — account {} (total {} atoms) ",
+            " hodl • Send {} — account {} (total {}) ",
             state.chain.display_name(),
             state.account,
-            state.total_balance_sats,
+            format_amount(state.total_balance_sats, state.chain),
         ))
         .borders(Borders::ALL)
         .style(Style::default().fg(Color::Yellow));
@@ -1618,14 +1613,6 @@ fn draw_error(f: &mut ratatui::Frame, area: Rect, msg: String, state: &mut SendS
             f.set_cursor_position((cx, cy));
         }
     }
-}
-
-// ── Helpers ────────────────────────────────────────────────────────────────
-
-/// Scale a human-readable decimal amount to the chain's smallest unit.
-fn chain_amount_atoms(chain: ChainId, value: f64) -> u128 {
-    let scale = 10f64.powi(chain.decimals() as i32);
-    (value * scale).round() as u128
 }
 
 // ── Contact picker source ──────────────────────────────────────────────────
@@ -1856,24 +1843,24 @@ mod tests {
 
     #[test]
     fn validate_amount_rejects_zero() {
-        assert!(validate_amount("0").is_err());
-        assert!(validate_amount("0.0").is_err());
+        assert!(validate_amount("0", 8).is_err());
+        assert!(validate_amount("0.0", 8).is_err());
     }
 
     #[test]
     fn validate_amount_rejects_empty() {
-        assert!(validate_amount("").is_err());
+        assert!(validate_amount("", 8).is_err());
     }
 
     #[test]
     fn validate_amount_rejects_negative() {
-        assert!(validate_amount("-1.0").is_err());
+        assert!(validate_amount("-1.0", 8).is_err());
     }
 
     #[test]
     fn validate_amount_accepts_positive() {
-        assert!(validate_amount("0.001").is_ok());
-        assert!(validate_amount("1.5").is_ok());
+        assert!(validate_amount("0.001", 8).is_ok());
+        assert!(validate_amount("1.5", 8).is_ok());
     }
 
     #[test]
@@ -2340,14 +2327,23 @@ mod tests {
     /// A send of a quarter of the one coin [`ethereum_node`] holds, built and
     /// waiting for a yes.
     fn quoted() -> (SendState, Receiver<String>, tempfile::TempDir) {
+        asked_to_send(1_000_000_000_000_000_000, "0.25")
+    }
+
+    /// The Send screen once `amount` has been asked for on an account shown as
+    /// holding `balance` wei.
+    fn asked_to_send(
+        balance: u64,
+        amount: &str,
+    ) -> (SendState, Receiver<String>, tempfile::TempDir) {
         let (url, seen, release) = fake_node(ethereum_node);
         drop(release);
         let data_root = tempfile::tempdir().unwrap();
         let chain = ChainId::Ethereum;
-        let mut state = SendState::new_with_book(chain, 1_000_000_000_000_000_000, make_book());
+        let mut state = SendState::new_with_book(chain, balance, make_book());
         state.config = ethereum_config(url);
         state.data_root = data_root.path().to_path_buf();
-        for (field, text) in [(FIELD_RECIPIENT, PAYEE), (FIELD_AMOUNT, "0.25")] {
+        for (field, text) in [(FIELD_RECIPIENT, PAYEE), (FIELD_AMOUNT, amount)] {
             let Some(Field::SingleLineText(f)) = state.form.fields.get_mut(field) else {
                 panic!("no field {field}");
             };
@@ -2450,6 +2446,26 @@ mod tests {
             !state.is_busy()
         });
         assert!(broadcasts_asked(&seen) > 0);
+    }
+
+    #[test]
+    fn a_whole_balance_can_be_typed_to_the_last_wei() {
+        const BALANCE: u64 = 123_456_789_012_345_678;
+        let (mut state, _seen, _data_root) = asked_to_send(BALANCE, "0.123456789012345678");
+        let screen = screen_of(&mut state);
+        assert!(
+            screen.contains("Amount     0.123456789012345678 ETH"),
+            "{screen}"
+        );
+
+        let (state, _seen, _data_root) = asked_to_send(BALANCE, "0.123456789012345679");
+        let Phase::Error(message) = &state.phase else {
+            panic!("more than the balance was taken");
+        };
+        assert_eq!(
+            message,
+            "amount exceeds balance (0.123456789012345678 ETH available)"
+        );
     }
 
     #[test]
