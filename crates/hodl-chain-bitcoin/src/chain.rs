@@ -204,6 +204,23 @@ pub struct InputHint {
     pub index: u32,
 }
 
+/// The coins a send spends and what it pays, for the signer and for the user to
+/// confirm.
+#[derive(Debug)]
+pub struct Selection {
+    pub utxos: Vec<Utxo>,
+    /// The path of each coin's address, in the order of `utxos`.
+    pub hints: Vec<InputHint>,
+    /// Zero for a transaction with no output for change.
+    pub change_sats: u64,
+    pub change_address: String,
+    pub fee_sats: u64,
+    /// What the fee is paid for: at most this many bytes, virtual ones.
+    pub vsize: u64,
+    /// What all the coins of the account hold, by the server's word.
+    pub spendable_sats: u64,
+}
+
 /// Bitcoin (mainnet + testnet) chain implementation.
 ///
 /// Default purpose is BIP-84 (native segwit P2WPKH). Change via
@@ -422,8 +439,8 @@ impl BitcoinChain {
     /// Change goes to `m/.../account'/1/0` (change branch, index 0). Reusing
     /// index 0 is a privacy tradeoff; fresh-index change is future work.
     ///
-    /// Returns `(selected_utxos, hints, change_sats)` — pass all three into
-    /// `sign_multi_source` to avoid duplicate computation. The selected coins
+    /// Pass the selection's coins, hints and change into `sign_multi_source`
+    /// to avoid duplicate computation. The selected coins
     /// are checked against their previous transactions here:
     /// `sign_multi_source` takes them as checked.
     pub fn build_tx_multi_source(
@@ -433,7 +450,7 @@ impl BitcoinChain {
         params: &SendParams,
         rbf: bool,
         gap_limit: u32,
-    ) -> Result<(Vec<Utxo>, Vec<InputHint>, u64)> {
+    ) -> Result<Selection> {
         self.build_tx_multi_source_inner(seed, account, params, rbf, gap_limit)
     }
 
@@ -445,7 +462,7 @@ impl BitcoinChain {
         params: &SendParams,
         _rbf: bool,
         gap_limit: u32,
-    ) -> Result<(Vec<Utxo>, Vec<InputHint>, u64)> {
+    ) -> Result<Selection> {
         check_sendable(self.params.chain_id)?;
 
         // Whatever cannot be sent is refused before a server is asked.
@@ -511,6 +528,13 @@ impl BitcoinChain {
         // What is too small to be change is fee on top of the rate's.
         check_total_fee(&self.params, fee_sats)?;
 
+        let spendable_sats = pool
+            .iter()
+            .fold(0u64, |sum, (u, _)| sum.saturating_add(u.value));
+        let outputs = [recipient, change_len];
+        let outputs = &outputs[..1 + usize::from(change_sats > 0)];
+        let vsize = estimate_vsize(self.purpose, count, outputs);
+        let change_address = derive_address(seed, self.purpose, &self.params, account, 1, 0)?;
         let (selected_utxos, selected_hints): (Vec<Utxo>, Vec<InputHint>) =
             pool.into_iter().take(count).unzip();
 
@@ -519,7 +543,15 @@ impl BitcoinChain {
         // its value from here on.
         self.check_coins(seed, &selected_utxos, &selected_hints)?;
 
-        Ok((selected_utxos, selected_hints, change_sats))
+        Ok(Selection {
+            utxos: selected_utxos,
+            hints: selected_hints,
+            change_sats,
+            change_address,
+            fee_sats,
+            vsize,
+            spendable_sats,
+        })
     }
 
     /// Sign every input using the per-input derivation hints produced by

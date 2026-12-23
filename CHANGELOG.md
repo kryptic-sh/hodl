@@ -8,6 +8,15 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- A send is shown for confirmation before it is signed: the recipient in full,
+  the amount, the fee and its rate, the total, what is left and the change.
+  Nothing is sent until you press `y`; `Esc` goes back to the form. The `y`
+  counts once no key has been pressed for a moment, so a key held down does not
+  send. A `y` given more than a minute after the send was built builds it again
+  and shows the new one. The form's button is now "Review & send".
+
 ### Fixed
 
 - hodl spends its own change on Bitcoin, Litecoin, Dogecoin and Bitcoin Cash. It
@@ -26,6 +35,8 @@ and this project adheres to
   typed rate was dropped without a word. It is no longer offered on Ethereum and
   BNB Smart Chain, where a sat/vB rate means nothing, and a rate typed while
   another tier is chosen is refused.
+- The replace-by-fee box is offered on Bitcoin only. On the other chains a tick
+  was of no use, and nothing said so.
 - Sends on Ethereum and BNB Smart Chain no longer fail before signing, and a
   signature that the network would have rejected now and then is encoded as it
   should be. The most a send may pay per gas is twice the node's gas price plus

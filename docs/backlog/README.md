@@ -15,7 +15,6 @@ deletes its file and its line.
 - [Electrum connects have no timeout, and a reply no deadline](electrum-timeouts.md)
 - [A default Electrum server no longer resolves](electrum3-cipig-gone.md) (#19)
 - [The idle lock works only on the Accounts screen](idle-lock.md)
-- [No screen shows the fee before a send](send-confirm-screen.md)
 - [The scan-cache key is copied by value and not wiped](scan-cache-key-not-wiped.md)
 
 ## Chains and sending
@@ -26,7 +25,7 @@ deletes its file and its line.
 - [Ethereum and BSC send from the first account only](evm-send-first-account.md)
 - [No Ethereum or BSC send has been made on a network](evm-send-unproven.md)
 - [Sending on Navio does not work](navio-send.md)
-- [P2SH recipients fail at signing on Dogecoin and Bitcoin Cash](p2sh-recipients.md)
+- [P2SH recipients pass the form and are refused later](p2sh-recipients.md)
 
 ## Keys and wallet
 

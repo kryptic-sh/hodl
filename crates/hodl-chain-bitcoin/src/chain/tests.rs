@@ -103,8 +103,8 @@ fn build(chain: &BitcoinChain, amount: u64, fee: FeeRate) -> Result<(Vec<Utxo>, 
         amount: Amount::from_atoms(amount.into(), params.chain_id),
         fee,
     };
-    let (utxos, _, change) = chain.build_tx_multi_source(&SEED, 0, &send, false, 1)?;
-    Ok((utxos, change))
+    let built = chain.build_tx_multi_source(&SEED, 0, &send, false, 1)?;
+    Ok((built.utxos, built.change_sats))
 }
 
 fn rate(sats: u64) -> FeeRate {
@@ -456,10 +456,19 @@ fn a_coin_on_the_change_branch_is_spent() {
         };
         let chain = connect(params, server);
         let built = chain.build_tx_multi_source(&SEED, 0, &send, false, 1);
-        let (coins, hints, change) = built.unwrap_or_else(|e| panic!("{chain_id:?}: {e}"));
+        let built = built.unwrap_or_else(|e| panic!("{chain_id:?}: {e}"));
+        let hints = &built.hints;
         assert_eq!((hints.len(), hints[0].change, hints[0].index), (1, 1, 0));
         let signed = chain
-            .sign_multi_source(&SEED, 0, &send, false, &hints, &coins, change)
+            .sign_multi_source(
+                &SEED,
+                0,
+                &send,
+                false,
+                hints,
+                &built.utxos,
+                built.change_sats,
+            )
             .unwrap();
         // Signed with the change address's key.
         assert!(signed.raw.windows(33).any(|w| w == pubkey), "{chain_id:?}");
@@ -497,13 +506,22 @@ fn a_legacy_send_pays_the_rate_for_its_size() {
                 amount: Amount::from_atoms(amount.into(), chain_id),
                 fee: rate(per_byte),
             };
-            let (coins, hints, change) = chain
+            let built = chain
                 .build_tx_multi_source(&SEED, 0, &send, false, 1)
                 .unwrap();
-            assert_eq!(coins.len(), count as usize);
-            let fee = HELD * u64::from(count) - amount - change;
+            assert_eq!(built.utxos.len(), count as usize);
+            let fee = HELD * u64::from(count) - amount - built.change_sats;
+            assert_eq!(built.fee_sats, fee);
             let signed = chain
-                .sign_multi_source(&SEED, 0, &send, false, &hints, &coins, change)
+                .sign_multi_source(
+                    &SEED,
+                    0,
+                    &send,
+                    false,
+                    &built.hints,
+                    &built.utxos,
+                    built.change_sats,
+                )
                 .unwrap();
             let paid_for = fee / per_byte;
             let size = signed.raw.len() as u64;
@@ -562,4 +580,25 @@ fn an_amount_too_small_to_relay_is_refused_before_any_server_is_asked() {
             assert!(why.contains(said), "{why}");
         }
     }
+}
+
+#[test]
+fn a_built_send_says_what_it_pays_and_leaves() {
+    let params = NetworkParams::DOGECOIN_MAINNET;
+    let chain = holding(&params, 3);
+    let to = derive_address(&SEED, chain.purpose, &params, 0, 0, 5).unwrap();
+    let send = SendParams {
+        from: Address::new(String::new(), params.chain_id),
+        to: Address::new(to, params.chain_id),
+        amount: Amount::from_atoms((HELD / 2).into(), params.chain_id),
+        fee: rate(1_000),
+    };
+    let built = chain
+        .build_tx_multi_source(&SEED, 0, &send, false, 1)
+        .unwrap();
+    assert_eq!((built.vsize, built.fee_sats), (226, 226_000));
+    assert_eq!(built.change_sats, HELD - HELD / 2 - 226_000);
+    assert_eq!(built.spendable_sats, 3 * HELD);
+    let change = derive_address(&SEED, chain.purpose, &params, 0, 1, 0).unwrap();
+    assert_eq!(built.change_address, change);
 }

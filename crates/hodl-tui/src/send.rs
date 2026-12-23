@@ -7,14 +7,20 @@
 //!   3 = custom sat/vB (TextFieldEditor; Bitcoin family only, as is the Custom
 //!       tier: the other chains' forms have neither, and the fields below move
 //!       up one)
-//!   4 = RBF checkbox (BIP-125; Bitcoin only, ignored for non-BTC)
-//!   5 = "Sign & broadcast" SubmitField
+//!   4 = RBF checkbox (BIP-125; Bitcoin only: the other chains' forms have none,
+//!       and the field below moves up)
+//!   5 = "Review & send" SubmitField
 //!
 //! Submit pipeline (all network I/O off the UI thread):
 //!   1. Validate recipient address per active chain codec.
 //!   2. Build `ActiveChain`, run `estimate_fee` + `build_send` → `PreparedSend`.
 //!      Shown as `building…  ⠋` spinner.
-//!   3. `sign_and_broadcast` → `TxId` displayed in result pane.
+//!   3. The confirm screen shows the recipient, amount, fee, total, what is
+//!      left and the change. Nothing is signed until a `y` pressed after the
+//!      keys have been still for a moment; Esc drops the send. A `y` more than
+//!      `QUOTE_MAX_AGE` after the send was built builds it again, with the fee
+//!      asked anew, and shows it.
+//!   4. Sign and broadcast → `TxId` displayed in result pane.
 //!      Shown as `broadcasting…  ⠋` spinner.
 //!
 //! After broadcast: result pane shows TxId.
@@ -30,6 +36,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::keys;
 use anyhow::Result;
@@ -60,6 +67,10 @@ use crate::help::{HelpAction, HelpOverlay};
 use crate::retry::{self, MAX_ATTEMPTS as MAX_SEND_ATTEMPTS};
 use crate::tofu_overlay::{TofuAction, TofuOverlay, trust_new};
 
+mod confirm;
+
+use confirm::{Quote, draw_confirm};
+
 // ── Field indices ──────────────────────────────────────────────────────────
 
 const FIELD_RECIPIENT: usize = 0;
@@ -83,6 +94,11 @@ fn takes_custom_fee(chain: ChainId) -> bool {
         Bitcoin | BitcoinTestnet | Litecoin | Dogecoin | BitcoinCash | Navio => true,
         Ethereum | BscMainnet | Monero => false,
     }
+}
+
+/// Whether a send on `chain` can be marked replaceable (BIP-125) to any use.
+fn replaces_by_fee(chain: ChainId) -> bool {
+    matches!(chain, ChainId::Bitcoin | ChainId::BitcoinTestnet)
 }
 
 /// The sat/vB rate typed for a send, `None` for one of the estimated tiers. A
@@ -264,13 +280,13 @@ where
     Box::new(f)
 }
 
-// ── Payload sent between build and broadcast threads ───────────────────────
+// ── What the build thread makes and the broadcast thread takes ─────────────
 
-/// Everything the broadcast thread needs, after the build thread succeeds.
+/// Everything the broadcast thread needs, after the user confirms.
 struct BroadcastPayload {
     chain: ChainId,
     config: Config,
-    /// Wiped also when the build's result is dropped unread.
+    /// Wiped as it is dropped, whatever ends the thread.
     seed: Zeroizing<[u8; 64]>,
     account: u32,
     send_params: hodl_core::SendParams,
@@ -301,7 +317,7 @@ enum SendAttempt<T> {
 
 /// Typed result returned by the build worker thread over its channel.
 enum BuildOutcome {
-    Ok(Box<BroadcastPayload>),
+    Ok(Box<Quote>),
     Err(String),
     TofuMismatch {
         host: String,
@@ -315,6 +331,13 @@ enum Phase {
     /// Off-thread: estimate_fee + build_send. Carries the channel and an
     /// atomic attempt counter updated by the worker on each retry.
     Building(Receiver<BuildOutcome>, Arc<AtomicU32>),
+    /// Built, and waiting for the user's yes.
+    Confirm {
+        quote: Box<Quote>,
+        /// Since when no key has been pressed with all of it on screen; `None`
+        /// while it has not been drawn whole.
+        quiet_since: Option<Instant>,
+    },
     /// Off-thread: sign_and_broadcast.
     Broadcasting(PendingBroadcast),
     /// Broadcast succeeded; hold TxId string.
@@ -343,6 +366,8 @@ pub struct SendState {
     book: Result<AddressBook, ConfigError>,
     book_picker: Option<hjkl_picker::Picker>,
     flash: Option<String>,
+    /// The quote on screen replaces one that had grown old.
+    requoted: bool,
     /// Stops the build thread when the screen is left, so it does not go on
     /// connecting. A broadcast has a flag of its own.
     cancel: CancelOnDrop,
@@ -397,6 +422,7 @@ impl SendState {
             book,
             book_picker: None,
             flash,
+            requoted: false,
             cancel: CancelOnDrop::default(),
         }
     }
@@ -548,35 +574,35 @@ impl SendState {
     pub fn poll(&mut self) -> bool {
         use std::sync::mpsc::TryRecvError;
         match &mut self.phase {
-            Phase::Building(rx, _attempt) => {
-                match rx.try_recv() {
-                    Ok(BuildOutcome::Ok(payload)) => {
-                        // Build succeeded — kick off broadcast thread.
-                        self.phase = Phase::Broadcasting(start_broadcast(*payload));
-                        true
-                    }
-                    Ok(BuildOutcome::Err(msg)) => {
-                        self.phase = Phase::Error(msg);
-                        true
-                    }
-                    Ok(BuildOutcome::TofuMismatch {
-                        host,
-                        pinned,
-                        presented,
-                    }) => {
-                        self.phase = Phase::TofuPrompt {
-                            overlay: TofuOverlay::new(host, pinned, presented),
-                            warning: None,
-                        };
-                        true
-                    }
-                    Err(TryRecvError::Disconnected) => {
-                        self.phase = Phase::Error("build thread panicked — try again".into());
-                        true
-                    }
-                    Err(TryRecvError::Empty) => false,
+            Phase::Building(rx, _attempt) => match rx.try_recv() {
+                Ok(BuildOutcome::Ok(quote)) => {
+                    self.phase = Phase::Confirm {
+                        quote,
+                        quiet_since: None,
+                    };
+                    true
                 }
-            }
+                Ok(BuildOutcome::Err(msg)) => {
+                    self.phase = Phase::Error(msg);
+                    true
+                }
+                Ok(BuildOutcome::TofuMismatch {
+                    host,
+                    pinned,
+                    presented,
+                }) => {
+                    self.phase = Phase::TofuPrompt {
+                        overlay: TofuOverlay::new(host, pinned, presented),
+                        warning: None,
+                    };
+                    true
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.phase = Phase::Error("build thread panicked — try again".into());
+                    true
+                }
+                Err(TryRecvError::Empty) => false,
+            },
             Phase::Broadcasting(broadcast) => {
                 let outcome = match broadcast.rx.try_recv() {
                     Err(TryRecvError::Empty) => return false,
@@ -620,7 +646,7 @@ impl SendState {
                         ("Tab / j / k".into(), "Move focus between fields".into()),
                         ("h / l".into(), "Cycle select/checkbox options".into()),
                         ("Ctrl+B".into(), "Pick from address book".into()),
-                        ("Enter".into(), "Submit (on Sign & broadcast field)".into()),
+                        ("Enter".into(), "Submit (on Review & send field)".into()),
                         ("Esc".into(), "Back to accounts".into()),
                         ("Ctrl+C / Ctrl+D".into(), "Quit".into()),
                         ("F1".into(), "Show this help".into()),
@@ -633,6 +659,12 @@ impl SendState {
                     ("F1".into(), "Show this help".into()),
                 ]
             }
+            Phase::Confirm { .. } => vec![
+                ("y".into(), "Sign and send what is shown".into()),
+                ("Esc / n".into(), "Back to the form".into()),
+                ("Ctrl+C / Ctrl+D".into(), "Quit".into()),
+                ("F1".into(), "Show this help".into()),
+            ],
             Phase::Result(_) => vec![
                 ("Enter / q / Esc".into(), "Return to accounts".into()),
                 ("F1".into(), "Show this help".into()),
@@ -647,7 +679,7 @@ impl SendState {
 
     /// Validate inputs and spawn the build thread. Transitions to
     /// `Phase::Building` on success, `Phase::Error` on validation failure.
-    fn start_build(&mut self, wallet: &UnlockedWallet) {
+    fn start_build(&mut self, seed: &[u8; 64]) {
         let recipient_str = self.field_text(FIELD_RECIPIENT);
         if let Err(e) = validate_recipient(&recipient_str, self.chain) {
             self.phase = Phase::Error(format!("recipient: {e}"));
@@ -684,7 +716,8 @@ impl SendState {
 
         let chain = self.chain;
         let config = self.config.clone();
-        let seed: [u8; 64] = *wallet.seed().as_bytes();
+        // The worker's one copy, wiped as it is dropped.
+        let seed = Zeroizing::new(*seed);
         let account = self.account;
         let fee_target = self.fee_target_blocks();
         let rbf = self.rbf_checked();
@@ -705,10 +738,6 @@ impl SendState {
         let build_attempt = Arc::new(AtomicU32::new(1));
         let build_attempt_worker = Arc::clone(&build_attempt);
         std::thread::spawn(move || {
-            // Mutable rebinding so we can zeroize the actual captured array
-            // (not a fresh Copy) after the worker returns. The build_thread
-            // takes `&[u8; 64]` so it doesn't make its own stack copy.
-            let mut seed = seed;
             let result = build_thread(
                 chain,
                 &config,
@@ -724,8 +753,8 @@ impl SendState {
                 &cancel,
                 build_attempt_worker,
             );
-            // Zeroize on every exit path, including TofuMismatch.
-            seed.zeroize();
+            // Wiped on every exit path, a panic included.
+            drop(seed);
             let _ = tx.send(result);
         });
 
@@ -739,8 +768,8 @@ impl SendState {
 /// Retries up to `MAX_SEND_ATTEMPTS` times on transient network errors.
 /// A TOFU mismatch exits immediately (no retry) and returns `TofuMismatch`.
 ///
-/// The seed reference stays live across build retries. The caller must zeroize
-/// it after this function returns — on every exit path including `TofuMismatch`.
+/// The seed reference stays live across build retries. The caller owns the copy
+/// and wipes it.
 #[allow(clippy::too_many_arguments)]
 fn build_thread(
     chain: ChainId,
@@ -775,7 +804,7 @@ fn build_thread(
             data_root,
             cancel,
         ) {
-            SendAttempt::Done(payload) => return BuildOutcome::Ok(Box::new(payload)),
+            SendAttempt::Done(quote) => return BuildOutcome::Ok(Box::new(quote)),
             SendAttempt::Fatal(msg) => return BuildOutcome::Err(msg),
             SendAttempt::TofuMismatch {
                 host,
@@ -783,7 +812,7 @@ fn build_thread(
                 presented,
             } => {
                 // Security signal — propagate as typed outcome so the UI can
-                // surface the remediation overlay. Seed is zeroized by caller.
+                // surface the remediation overlay.
                 return BuildOutcome::TofuMismatch {
                     host,
                     pinned,
@@ -818,7 +847,7 @@ fn try_build_once(
     known_hosts: &Arc<Mutex<KnownHosts>>,
     data_root: &std::path::Path,
     cancel: &Cancel,
-) -> SendAttempt<BroadcastPayload> {
+) -> SendAttempt<Quote> {
     // Before connecting, so that no server is asked about a send that cannot be.
     if let Err(e) = check_sendable(chain) {
         return send_classify(chain, "build", e);
@@ -848,15 +877,12 @@ fn try_build_once(
 
     debug!("build_send for account {account} on {chain:?}");
     match active.build_send(seed, account, &send_params, SendOpts { rbf, gap_limit }) {
-        Ok(prepared) => SendAttempt::Done(BroadcastPayload {
-            chain,
-            config: config.clone(),
-            seed: Zeroizing::new(*seed),
-            account,
+        Ok((prepared, summary)) => SendAttempt::Done(Quote {
             send_params,
             prepared,
-            known_hosts: Arc::clone(known_hosts),
-            data_root: data_root.to_path_buf(),
+            summary,
+            // The wait for a yes starts here, however long the build took.
+            built: SystemTime::now(),
         }),
         Err(e) => send_classify(chain, "build", e),
     }
@@ -922,7 +948,7 @@ fn broadcast_thread(
         Ok(a) => a,
         Err(e) => {
             payload.seed.zeroize();
-            return match send_classify(payload.chain, "connect", e) {
+            return match send_classify::<()>(payload.chain, "connect", e) {
                 SendAttempt::Done(_) => unreachable!(),
                 SendAttempt::Fatal(msg) | SendAttempt::Retry(msg) => BroadcastOutcome::Err(msg),
                 SendAttempt::TofuMismatch {
@@ -970,7 +996,7 @@ fn broadcast_thread(
             cancel,
         ) {
             Ok(a) => a,
-            Err(e) => match send_classify(payload.chain, "connect", e) {
+            Err(e) => match send_classify::<()>(payload.chain, "connect", e) {
                 SendAttempt::Done(_) => unreachable!(),
                 SendAttempt::Fatal(msg) => return BroadcastOutcome::Err(msg),
                 SendAttempt::Retry(reason) => {
@@ -994,7 +1020,7 @@ fn broadcast_thread(
 
         match active.broadcast_only(signed.clone()) {
             Ok(txid) => return BroadcastOutcome::Ok(txid.0),
-            Err(e) => match send_classify(payload.chain, "broadcast", e) {
+            Err(e) => match send_classify::<()>(payload.chain, "broadcast", e) {
                 SendAttempt::Done(_) => unreachable!(),
                 SendAttempt::Fatal(msg) => return BroadcastOutcome::Err(msg),
                 SendAttempt::Retry(reason) => {
@@ -1022,11 +1048,7 @@ fn broadcast_thread(
 }
 
 /// Classify a `hodl_core::Error` for a send attempt (build or connect stage).
-fn send_classify(
-    chain: ChainId,
-    stage: &str,
-    e: hodl_core::error::Error,
-) -> SendAttempt<BroadcastPayload> {
+fn send_classify<T>(chain: ChainId, stage: &str, e: hodl_core::error::Error) -> SendAttempt<T> {
     match retry::classify(chain, stage, e) {
         crate::retry::AttemptResult::Done => unreachable!(),
         crate::retry::AttemptResult::Fatal(msg) => SendAttempt::Fatal(msg),
@@ -1089,11 +1111,13 @@ fn make_send_form(chain: ChainId, balance_atoms: u64) -> Form {
         field.validator = Some(mk_validator(validate_custom_fee));
         form = form.with_field(Field::SingleLineText(field));
     }
-    form.with_field(Field::Checkbox(CheckboxField::new(FieldMeta::new(
-        "RBF (replace-by-fee)",
-    ))))
-    .with_field(Field::Submit(SubmitField::new(FieldMeta::new(
-        "Sign & broadcast",
+    if replaces_by_fee(chain) {
+        form = form.with_field(Field::Checkbox(CheckboxField::new(FieldMeta::new(
+            "RBF (replace-by-fee)",
+        ))));
+    }
+    form.with_field(Field::Submit(SubmitField::new(FieldMeta::new(
+        "Review & send",
     ))))
 }
 
@@ -1125,7 +1149,12 @@ where
     loop {
         // Drain in-flight channel events first so phase/spinner state is
         // current before we render.
-        state.poll();
+        if state.poll() && matches!(state.phase, Phase::Confirm { .. }) {
+            // Keys typed before the confirm screen was up do not answer it.
+            while event::poll(Duration::ZERO)? {
+                event::read()?;
+            }
+        }
 
         // Single render per iteration — covers both the timeout (spinner
         // animation) and post-event (form echo) paths uniformly.
@@ -1139,9 +1168,9 @@ where
 
         // Short timeout while busy so spinner animates; idle otherwise.
         let wait = if state.is_busy() {
-            std::time::Duration::from_millis(80)
+            Duration::from_millis(80)
         } else {
-            std::time::Duration::from_millis(250)
+            Duration::from_millis(250)
         };
 
         if !event::poll(wait)? {
@@ -1158,6 +1187,7 @@ where
 
                 // Overlay absorbs all keys when open.
                 if let Some(ref mut overlay) = help_overlay {
+                    state.note_key(Instant::now());
                     if overlay.handle_key(k) == HelpAction::Close {
                         help_overlay = None;
                     }
@@ -1166,6 +1196,7 @@ where
 
                 // F1 opens the help overlay from any phase/mode.
                 if k.code == KeyCode::F(1) {
+                    state.note_key(Instant::now());
                     help_overlay = Some(HelpOverlay::new("Send", state.help_lines()));
                     continue;
                 }
@@ -1173,6 +1204,11 @@ where
                 // TOFU prompt: route keys to the overlay, handle resolution.
                 if matches!(state.phase, Phase::TofuPrompt { .. }) {
                     state.handle_tofu_key(k);
+                    continue;
+                }
+
+                if matches!(state.phase, Phase::Confirm { .. }) {
+                    state.handle_confirm_key(k, wallet.seed().as_bytes(), Instant::now());
                     continue;
                 }
 
@@ -1213,7 +1249,8 @@ where
                         Some(Field::Submit(_))
                     );
                     if focused_is_submit {
-                        state.start_build(wallet);
+                        state.requoted = false;
+                        state.start_build(wallet.seed().as_bytes());
                         continue;
                     }
                 }
@@ -1237,6 +1274,8 @@ where
 
                 keys::form_key(&mut state.form, k);
             }
+            // A repeat or a release is a key that is not still.
+            Event::Key(_) => state.note_key(Instant::now()),
             Event::Resize(_, _) => continue,
             _ => continue,
         }
@@ -1265,12 +1304,20 @@ pub fn draw(f: &mut ratatui::Frame, state: &mut SendState) {
         }
         return;
     }
+    if let Phase::Confirm { quote, quiet_since } = &mut state.phase {
+        if draw_confirm(f, area, state.chain, quote, state.requoted) {
+            quiet_since.get_or_insert_with(Instant::now);
+        } else {
+            *quiet_since = None;
+        }
+        return;
+    }
     match &state.phase {
         Phase::Result(txid) => draw_result(f, area, txid.clone()),
         Phase::Error(msg) => draw_error(f, area, msg.clone(), state),
         Phase::Building(_, _) | Phase::Broadcasting(_) => draw_busy(f, area, state),
         Phase::Form => draw_form_phase(f, area, state),
-        Phase::TofuPrompt { .. } => unreachable!(),
+        Phase::Confirm { .. } | Phase::TofuPrompt { .. } => unreachable!(),
     }
 }
 
@@ -1572,6 +1619,7 @@ impl PickerLogic for ContactPickerSource {
 
 #[cfg(test)]
 mod tests {
+    use super::confirm::{CONFIRM_QUIET, QUOTE_MAX_AGE};
     use super::*;
     use crate::broadcasts::LeftBroadcasts;
 
@@ -1834,6 +1882,34 @@ mod tests {
     }
 
     #[test]
+    fn only_bitcoin_offers_replace_by_fee() {
+        use ChainId::*;
+        for chain in [
+            Bitcoin,
+            BitcoinTestnet,
+            Litecoin,
+            Dogecoin,
+            BitcoinCash,
+            Navio,
+            Ethereum,
+            BscMainnet,
+            Monero,
+        ] {
+            let state = SendState::new_with_book(chain, 1, make_book());
+            let offered = state
+                .form
+                .fields
+                .iter()
+                .any(|f| matches!(f, Field::Checkbox(_)));
+            assert_eq!(
+                offered,
+                matches!(chain, Bitcoin | BitcoinTestnet),
+                "{chain:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_contact_whose_address_is_not_ascii_is_listed() {
         let mut book = make_book();
         // Bytes 6 and length - 4 both fall inside a character.
@@ -2008,6 +2084,10 @@ mod tests {
             "0x0"
         } else if method("eth_estimateGas") {
             "0x5208"
+        } else if method("eth_getBalance") {
+            "0xde0b6b3a7640000"
+        } else if method("eth_sendRawTransaction") {
+            "0xabc"
         } else {
             panic!("unexpected {request}")
         };
@@ -2071,6 +2151,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_quote_ages_from_when_the_send_was_built() {
+        let chain = ChainId::Ethereum;
+        let answered = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH));
+        let last = Arc::clone(&answered);
+        let (url, _seen, release) = fake_node(move |request: &str| {
+            // A server that takes its time, so that the build does.
+            std::thread::sleep(Duration::from_millis(20));
+            *last.lock().unwrap() = SystemTime::now();
+            ethereum_node(request)
+        });
+        drop(release);
+        let data_root = tempfile::tempdir().unwrap();
+        let send_params = hodl_core::SendParams {
+            from: Address::new(String::new(), chain),
+            to: Address::new(PAYEE, chain),
+            amount: Amount::from_atoms(1, chain),
+            fee: FeeRate::SatsPerVbyte { sats: 1, chain },
+        };
+        let attempt = try_build_once(
+            chain,
+            &ethereum_config(url),
+            &abandon_seed(),
+            0,
+            send_params,
+            6,
+            None,
+            false,
+            1,
+            &Arc::new(Mutex::new(KnownHosts::default())),
+            data_root.path(),
+            &Cancel::default(),
+        );
+        let SendAttempt::Done(quote) = attempt else {
+            panic!("not built");
+        };
+        assert!(quote.built >= *answered.lock().unwrap());
+    }
+
     fn ethereum_payload(url: String, data_root: &std::path::Path) -> BroadcastPayload {
         let chain = ChainId::Ethereum;
         let config = ethereum_config(url);
@@ -2111,11 +2230,8 @@ mod tests {
         let (url, seen, release) = fake_node(in_turn(replies));
         let data_root = tempfile::tempdir().unwrap();
         let mut state = SendState::new_with_book(ChainId::Ethereum, 1, make_book());
-        let (tx, rx) = mpsc::channel();
         let payload = ethereum_payload(url, data_root.path());
-        tx.send(BuildOutcome::Ok(Box::new(payload))).unwrap();
-        state.phase = Phase::Building(rx, Arc::default());
-        assert!(state.poll());
+        state.phase = Phase::Broadcasting(start_broadcast(payload));
         seen.recv_timeout(WAIT).unwrap();
         (state, release, data_root)
     }
@@ -2129,10 +2245,179 @@ mod tests {
     }
 
     fn screen_of(state: &mut SendState) -> String {
-        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        screen_sized(state, 30)
+    }
+
+    fn screen_sized(state: &mut SendState, height: u16) -> String {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, height)).unwrap();
         terminal.draw(|f| draw(f, state)).unwrap();
         let buffer = terminal.backend().buffer();
         buffer.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    const PAYEE: &str = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed";
+
+    /// A send of a quarter of the one coin [`ethereum_node`] holds, built and
+    /// waiting for a yes.
+    fn quoted() -> (SendState, Receiver<String>, tempfile::TempDir) {
+        let (url, seen, release) = fake_node(ethereum_node);
+        drop(release);
+        let data_root = tempfile::tempdir().unwrap();
+        let chain = ChainId::Ethereum;
+        let mut state = SendState::new_with_book(chain, 1_000_000_000_000_000_000, make_book());
+        state.config = ethereum_config(url);
+        state.data_root = data_root.path().to_path_buf();
+        for (field, text) in [(FIELD_RECIPIENT, PAYEE), (FIELD_AMOUNT, "0.25")] {
+            let Some(Field::SingleLineText(f)) = state.form.fields.get_mut(field) else {
+                panic!("no field {field}");
+            };
+            f.set_text(text);
+        }
+        state.start_build(&abandon_seed());
+        until(|| {
+            state.poll();
+            !matches!(state.phase, Phase::Building(_, _))
+        });
+        (state, seen, data_root)
+    }
+
+    fn broadcasts_asked(seen: &Receiver<String>) -> usize {
+        seen.try_iter()
+            .filter(|r| r.contains("eth_sendRawTransaction"))
+            .count()
+    }
+
+    /// When the keys will have been still long enough for a `y`.
+    fn when_still(state: &SendState) -> Instant {
+        match &state.phase {
+            Phase::Confirm {
+                quiet_since: Some(since),
+                ..
+            } => *since + CONFIRM_QUIET,
+            _ => Instant::now(),
+        }
+    }
+
+    fn press_at(state: &mut SendState, key: impl Into<crossterm::event::KeyEvent>, now: Instant) {
+        state.handle_confirm_key(key.into(), &abandon_seed(), now);
+    }
+
+    /// A key pressed after a still moment.
+    fn press(state: &mut SendState, code: KeyCode) {
+        let now = when_still(state);
+        press_at(state, code, now);
+    }
+
+    #[test]
+    fn a_held_y_does_not_confirm_what_nobody_has_read() {
+        let (mut state, seen, _data_root) = quoted();
+        screen_of(&mut state);
+        // Held down from before the screen: it repeats and repeats.
+        let mut now = when_still(&state) - CONFIRM_QUIET;
+        for _ in 0..100 {
+            now += CONFIRM_QUIET / 3;
+            press_at(&mut state, KeyCode::Char('y'), now);
+            screen_of(&mut state);
+        }
+        assert!(matches!(state.phase, Phase::Confirm { .. }));
+
+        // Still long enough, but not a plain `y`.
+        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            let key = crossterm::event::KeyEvent::new(KeyCode::Char('y'), modifiers);
+            let now = when_still(&state);
+            press_at(&mut state, key, now);
+        }
+        assert!(matches!(state.phase, Phase::Confirm { .. }));
+
+        // A moment short of still, which starts the wait over.
+        let soon = when_still(&state) - Duration::from_millis(1);
+        press_at(&mut state, KeyCode::Char('y'), soon);
+        assert!(matches!(state.phase, Phase::Confirm { .. }));
+        assert_eq!(broadcasts_asked(&seen), 0);
+
+        press(&mut state, KeyCode::Char('y'));
+        assert!(matches!(state.phase, Phase::Broadcasting(_)));
+    }
+
+    #[test]
+    fn nothing_is_sent_before_the_whole_send_is_confirmed() {
+        let (mut state, seen, _data_root) = quoted();
+        assert!(matches!(state.phase, Phase::Confirm { .. }), "not asked");
+        let screen = screen_of(&mut state);
+        for shown in [
+            PAYEE,
+            "0x9858EfFD232B4033E47d90003D41EC34EcaEda94 (account 0)",
+            "Amount     0.250000000000000000 ETH",
+            "Fee        at most 0.000063000000000000 ETH",
+            "at most 3.000000000 gwei per gas",
+            "Total      0.250063000000000000 ETH",
+            "Left after 0.749937000000000000 ETH",
+            "y send, after a moment without keys",
+        ] {
+            assert!(screen.contains(shown), "{shown}: {screen}");
+        }
+        // Not the key that submitted the form, nor any other.
+        for key in [KeyCode::Enter, KeyCode::Char('Y'), KeyCode::Char(' ')] {
+            press(&mut state, key);
+        }
+        assert!(matches!(state.phase, Phase::Confirm { .. }));
+        assert_eq!(broadcasts_asked(&seen), 0);
+
+        press(&mut state, KeyCode::Char('y'));
+        assert!(matches!(state.phase, Phase::Broadcasting(_)));
+        until(|| {
+            state.poll();
+            !state.is_busy()
+        });
+        assert!(broadcasts_asked(&seen) > 0);
+    }
+
+    #[test]
+    fn escape_drops_a_built_send() {
+        let (mut state, seen, _data_root) = quoted();
+        screen_of(&mut state);
+        press(&mut state, KeyCode::Esc);
+        assert!(matches!(state.phase, Phase::Form));
+        press(&mut state, KeyCode::Char('y'));
+        assert!(matches!(state.phase, Phase::Form));
+        assert_eq!(broadcasts_asked(&seen), 0);
+    }
+
+    #[test]
+    fn a_yes_to_an_old_fee_asks_for_it_again() {
+        let (mut state, seen, _data_root) = quoted();
+        let Phase::Confirm { quote, .. } = &mut state.phase else {
+            panic!("not asked");
+        };
+        quote.built = SystemTime::now() - QUOTE_MAX_AGE;
+        screen_of(&mut state);
+        press(&mut state, KeyCode::Char('y'));
+        assert!(matches!(state.phase, Phase::Building(_, _)));
+        until(|| {
+            state.poll();
+            !matches!(state.phase, Phase::Building(_, _))
+        });
+        // The new one has to be seen before it can be answered.
+        press(&mut state, KeyCode::Char('y'));
+        assert!(matches!(state.phase, Phase::Confirm { .. }));
+        assert_eq!(broadcasts_asked(&seen), 0);
+        let screen = screen_of(&mut state);
+        assert!(screen.contains("Fee asked for again"), "{screen}");
+        // Nor at once: the new screen starts its own wait.
+        press_at(&mut state, KeyCode::Char('y'), Instant::now());
+        assert!(matches!(state.phase, Phase::Confirm { .. }));
+        press(&mut state, KeyCode::Char('y'));
+        assert!(matches!(state.phase, Phase::Broadcasting(_)));
+    }
+
+    #[test]
+    fn a_window_that_cuts_the_send_off_cannot_confirm_it() {
+        let (mut state, seen, _data_root) = quoted();
+        let screen = screen_sized(&mut state, 9);
+        assert!(screen.contains("Window too small"), "{screen}");
+        press(&mut state, KeyCode::Char('y'));
+        assert!(matches!(state.phase, Phase::Confirm { .. }));
+        assert_eq!(broadcasts_asked(&seen), 0);
     }
 
     /// The node refuses the first attempt: a retry that leaving had stopped

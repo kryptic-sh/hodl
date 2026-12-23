@@ -117,6 +117,11 @@ impl EthereumChain {
     }
 }
 
+/// The fields of a transaction [`Chain::build_tx`] made, as they will be signed.
+pub fn unsigned_fields(tx: &UnsignedTx) -> Result<Eip1559Tx> {
+    serde_json::from_slice(&tx.raw).map_err(|e| Error::Chain(format!("deserialize tx: {e}")))
+}
+
 /// Refuse a transaction that could pay more in fees than the chain's ceilings.
 fn check_fee(params: &NetworkParams, max_fee_per_gas: u64, gas_limit: u64) -> Result<()> {
     let max = params.max_wei_per_gas;
@@ -220,8 +225,7 @@ impl Chain for EthereumChain {
     }
 
     fn sign(&self, tx: UnsignedTx, key: &PrivateKeyBytes) -> Result<SignedTx> {
-        let eip_tx: Eip1559Tx = serde_json::from_slice(&tx.raw)
-            .map_err(|e| Error::Chain(format!("deserialize tx: {e}")))?;
+        let eip_tx = unsigned_fields(&tx)?;
         let signed_bytes = sign(&eip_tx, &key.0)?;
         Ok(SignedTx {
             chain: self.params.chain_id,

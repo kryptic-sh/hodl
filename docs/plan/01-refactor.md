@@ -238,7 +238,8 @@ old module re-exports every public item.
    `try_build_once`, `start_broadcast`, `broadcast_thread`, `send_classify`),
    `draw.rs` (`draw*`), `contacts.rs` (`ContactPickerSource`, `short_address`,
    an `impl SendState` with the two book picker methods). The seed wipes in the
-   workers move whole.
+   workers move whole. `confirm.rs` is already apart: the quote, its keys and
+   `draw_confirm`.
 8. **`account.rs`.** `scan.rs` (`ScanEvent`, `ScanCtx`, `scan_thread_streaming`,
    `run_scan_attempt`, `single_address_scan`), `draw.rs` (`purpose_label`,
    `draw`, `draw_picker_overlay`, `ChainPickerSource`).

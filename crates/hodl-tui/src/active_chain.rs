@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use hodl_chain_bitcoin::electrum::{ElectrumClient, Pin, Utxo};
 use hodl_chain_bitcoin::{BitcoinChain, InputHint, NetworkParams as BtcNetworkParams};
-use hodl_chain_ethereum::{EthRpcClient, EthereumChain, NetworkParams as EthNetworkParams};
+use hodl_chain_ethereum::{
+    EthRpcClient, EthereumChain, NetworkParams as EthNetworkParams, unsigned_fields,
+};
 use hodl_chain_monero::{LwsClient, MoneroChain, NetworkParams as XmrNetworkParams};
 use hodl_config::{Config, Endpoint, KnownHosts, TokenSpec, electrum_url_tls};
 use hodl_core::error::{Error, Result};
@@ -14,6 +16,8 @@ use hodl_core::{
     Address, Amount, Cancel, Chain, ChainId, FeeRate, SendParams, SignedTx, TxId, UnsignedTx,
 };
 use rand::seq::SliceRandom;
+
+use crate::format::format_token;
 
 pub enum ActiveChain {
     Bitcoin(BitcoinChain),
@@ -34,6 +38,20 @@ pub enum PreparedSend {
     Ethereum {
         unsigned: UnsignedTx,
     },
+}
+
+/// What a built send will do, for the user to confirm.
+pub struct Summary {
+    /// In the chain's smallest unit, as are `fee` and `left`.
+    pub amount: u128,
+    pub fee: u128,
+    /// The transaction can pay less than `fee`, never more.
+    pub fee_is_ceiling: bool,
+    /// What the account holds after the send.
+    pub left: u128,
+    pub rate: String,
+    /// What else there is to check: a label and its text.
+    pub notes: Vec<(&'static str, String)>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -194,21 +212,90 @@ impl ActiveChain {
         account: u32,
         params: &SendParams,
         opts: SendOpts,
-    ) -> Result<PreparedSend> {
+    ) -> Result<(PreparedSend, Summary)> {
+        let chain = self.chain_id();
         match self {
             ActiveChain::Bitcoin(c) => {
-                let (utxos, hints, change_sats) =
+                let built =
                     c.build_tx_multi_source(seed, account, params, opts.rbf, opts.gap_limit)?;
-                Ok(PreparedSend::Bitcoin {
-                    utxos,
-                    hints,
-                    change_sats,
+                let amount = params.amount.atoms();
+                let fee = u128::from(built.fee_sats);
+                let tenths = fee * 10 / u128::from(built.vsize.max(1));
+
+                let unconfirmed = built.utxos.iter().filter(|u| u.height <= 0).count();
+                let mut coins = format!("{} spent", built.utxos.len());
+                if unconfirmed > 0 {
+                    coins.push_str(&format!(", {unconfirmed} of them unconfirmed"));
+                }
+                let change = if built.change_sats > 0 {
+                    let change = coin_amount(built.change_sats.into(), chain);
+                    format!("{change} back to {}", built.change_address)
+                } else {
+                    "none".into()
+                };
+                let mut notes = vec![("Coins", coins), ("Change", change)];
+                if opts.rbf {
+                    notes.push(("RBF", "replaceable".into()));
+                }
+
+                let summary = Summary {
+                    amount,
+                    fee,
+                    fee_is_ceiling: false,
+                    left: u128::from(built.spendable_sats)
+                        .saturating_sub(amount)
+                        .saturating_sub(fee),
+                    rate: format!(
+                        "{}.{} sat/vB, about {} vB",
+                        tenths / 10,
+                        tenths % 10,
+                        built.vsize
+                    ),
+                    notes,
+                };
+                let prepared = PreparedSend::Bitcoin {
+                    utxos: built.utxos,
+                    hints: built.hints,
+                    change_sats: built.change_sats,
                     rbf: opts.rbf,
-                })
+                };
+                Ok((prepared, summary))
             }
             ActiveChain::Ethereum(c, _) => {
                 let unsigned = c.build_tx(params.clone())?;
-                Ok(PreparedSend::Ethereum { unsigned })
+                let tx = unsigned_fields(&unsigned)?;
+                let balance = c.balance(&params.from)?.atoms();
+                let fee = u128::from(tx.max_fee_per_gas) * u128::from(tx.gas_limit);
+                let left = balance
+                    .checked_sub(tx.value_wei)
+                    .and_then(|rest| rest.checked_sub(fee))
+                    .ok_or_else(|| {
+                        Error::Chain(format!(
+                            "account {account} holds {}, too little for the amount and a fee \
+                             of up to {}; not sending",
+                            coin_amount(balance, chain),
+                            coin_amount(fee, chain)
+                        ))
+                    })?;
+                let gwei = |wei: u64| format_token(wei.into(), 9, "gwei");
+                let from = format!("{} (account {account})", params.from.as_str());
+                let summary = Summary {
+                    amount: tx.value_wei,
+                    fee,
+                    fee_is_ceiling: true,
+                    left,
+                    rate: format!(
+                        "at most {} per gas, priority {}",
+                        gwei(tx.max_fee_per_gas),
+                        gwei(tx.max_priority_fee_per_gas)
+                    ),
+                    notes: vec![
+                        ("From", from),
+                        ("Gas limit", tx.gas_limit.to_string()),
+                        ("Nonce", tx.nonce.to_string()),
+                    ],
+                };
+                Ok((PreparedSend::Ethereum { unsigned }, summary))
             }
             ActiveChain::Monero(_) => {
                 Err(Error::Chain("Monero send not implemented (post-v1)".into()))
@@ -269,6 +356,12 @@ impl ActiveChain {
             )),
         }
     }
+}
+
+/// `atoms` of `chain`'s smallest unit in whole coins, with every decimal.
+pub(crate) fn coin_amount(atoms: u128, chain: ChainId) -> String {
+    // No chain has more decimals than fit.
+    format_token(atoms, chain.decimals() as u8, chain.ticker())
 }
 
 fn btc_network_params(id: ChainId) -> BtcNetworkParams {

@@ -13,6 +13,6 @@ pub mod network;
 pub mod rpc;
 pub mod tx;
 
-pub use chain::EthereumChain;
+pub use chain::{EthereumChain, unsigned_fields};
 pub use network::NetworkParams;
 pub use rpc::EthRpcClient;

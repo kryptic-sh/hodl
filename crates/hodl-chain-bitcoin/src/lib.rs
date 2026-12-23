@@ -8,8 +8,8 @@ mod prevtx;
 pub mod psbt;
 
 pub use chain::{
-    BalanceSplit, BitcoinChain, InputHint, SEQUENCE_FINAL, SEQUENCE_RBF, UsedAddress, WalletScan,
-    check_sendable,
+    BalanceSplit, BitcoinChain, InputHint, SEQUENCE_FINAL, SEQUENCE_RBF, Selection, UsedAddress,
+    WalletScan, check_sendable,
 };
 pub use derive::Purpose;
 pub use network::NetworkParams;
