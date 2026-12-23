@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, server_text};
 use crate::proxy::socks5_authority;
 
 /// How long to wait for a TCP connection before giving up.
@@ -52,11 +52,12 @@ pub fn url_host(url: &str) -> &str {
         .map_or(authority, |(_, host)| host)
 }
 
-/// A request error as text, without the URL, which can carry an API key.
+/// A request error as text, without the URL, which can carry an API key. It can
+/// quote the server, so it is given as [`server_text`].
 pub fn error_without_url(e: ureq::Error) -> String {
     match e {
         ureq::Error::BadUri(_) => "bad endpoint URL".to_string(),
-        e => e.to_string(),
+        e => server_text(&e.to_string()),
     }
 }
 
@@ -90,6 +91,14 @@ mod tests {
         let took = started.elapsed();
         assert!(reply.is_err(), "{reply:?}");
         assert!(took < REQUEST_TIMEOUT * 3, "{took:?}");
+    }
+
+    #[test]
+    fn a_request_error_is_cut_and_escaped() {
+        let quoted = format!("\u{1b}]0;{}", "zz ".repeat(200));
+        let why = error_without_url(ureq::Error::Io(std::io::Error::other(quoted)));
+        assert!(!why.contains('\u{1b}'), "{why}");
+        assert!(why.len() < 400, "{why}");
     }
 
     #[test]

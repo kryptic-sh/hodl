@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
 
+use hodl_core::error::escape_unseen;
 use hodl_core::{Cancel, ChainId, TxId};
 
 /// What to say of a broadcast that was not seen to succeed.
@@ -137,7 +138,8 @@ impl LeftBroadcasts {
 
     /// What to print once hodl has quit, which ends those still in progress.
     /// Printed past ratatui, which drops control characters elsewhere, so they
-    /// are taken out here: a server's text is part of it.
+    /// are taken out here, and what else cannot be seen is escaped: a server's
+    /// text is part of it.
     pub fn parting_words(&mut self) -> Option<String> {
         self.poll();
         // So that one not yet signed stays unsent once it is said to be.
@@ -146,13 +148,10 @@ impl LeftBroadcasts {
             .pending
             .iter()
             .map(|b| b.warning("Its broadcast had not finished."));
-        lines(
-            self.ended
-                .iter()
-                .cloned()
-                .chain(pending)
-                .map(|line| line.chars().filter(|c| !c.is_control()).collect()),
-        )
+        lines(self.ended.iter().cloned().chain(pending).map(|line| {
+            let line: String = line.chars().filter(|c| !c.is_control()).collect();
+            escape_unseen(&line)
+        }))
     }
 }
 
@@ -220,6 +219,15 @@ mod tests {
         let words = left.parting_words().unwrap();
         assert!(!words.chars().any(char::is_control), "{words:?}");
         assert!(words.ends_with("refused]52;c;eA==2J"), "{words}");
+    }
+
+    #[test]
+    fn what_is_printed_on_quitting_has_no_invisible_characters() {
+        let (tx, mut left) = left();
+        let said = "refused \u{202e}ton\u{200b}";
+        tx.send(BroadcastOutcome::Err(said.into())).unwrap();
+        let words = left.parting_words().unwrap();
+        assert!(words.ends_with("refused \\u{202e}ton\\u{200b}"), "{words}");
     }
 
     #[test]

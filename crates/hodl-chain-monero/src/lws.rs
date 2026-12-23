@@ -9,7 +9,7 @@
 //! No default endpoint is shipped. Users must configure their own
 //! self-hosted open-monero-server instance.
 
-use hodl_core::error::{Error, Result};
+use hodl_core::error::{Error, Result, server_text};
 use hodl_core::tx::TxRef;
 use serde::{Deserialize, Serialize};
 
@@ -35,9 +35,10 @@ impl LwsTransport for UreqTransport {
                 let why = hodl_core::http::error_without_url(e);
                 Error::Network(format!("lws post {path}: {why}"))
             })?;
-        resp.into_body()
-            .read_to_string()
-            .map_err(|e| Error::Network(format!("lws read {path}: {e}")))
+        resp.into_body().read_to_string().map_err(|e| {
+            let why = hodl_core::http::error_without_url(e);
+            Error::Network(format!("lws read {path}: {why}"))
+        })
     }
 }
 
@@ -86,8 +87,7 @@ impl LwsClient {
         })
         .map_err(|e| Error::Chain(format!("serialize login: {e}")))?;
         let raw = self.transport.post("/login", &body)?;
-        serde_json::from_str::<LoginResponse>(&raw)
-            .map_err(|e| Error::Network(format!("parse login: {e}")))
+        serde_json::from_str::<LoginResponse>(&raw).map_err(|e| unparsed("login", &e))
     }
 
     /// POST /get_address_info — returns balance and scan height.
@@ -98,8 +98,7 @@ impl LwsClient {
         })
         .map_err(|e| Error::Chain(format!("serialize get_address_info: {e}")))?;
         let raw = self.transport.post("/get_address_info", &body)?;
-        serde_json::from_str::<AddressInfo>(&raw)
-            .map_err(|e| Error::Network(format!("parse get_address_info: {e}")))
+        serde_json::from_str::<AddressInfo>(&raw).map_err(|e| unparsed("get_address_info", &e))
     }
 
     /// POST /get_address_txs — returns transaction list for the address.
@@ -110,9 +109,14 @@ impl LwsClient {
         })
         .map_err(|e| Error::Chain(format!("serialize get_address_txs: {e}")))?;
         let raw = self.transport.post("/get_address_txs", &body)?;
-        serde_json::from_str::<AddressTxs>(&raw)
-            .map_err(|e| Error::Network(format!("parse get_address_txs: {e}")))
+        serde_json::from_str::<AddressTxs>(&raw).map_err(|e| unparsed("get_address_txs", &e))
     }
+}
+
+/// A reply that is not of the shape `call` answers with. The decoder quotes
+/// what it found.
+fn unparsed(call: &str, e: &serde_json::Error) -> Error {
+    Error::Network(format!("parse {call}: {}", server_text(&e.to_string())))
 }
 
 // --- Request types ---
@@ -214,6 +218,22 @@ mod tests {
         fn post(&self, path: &str, _body: &str) -> Result<String> {
             *self.path.lock().unwrap() = Some(path.to_string());
             Ok(self.response.clone())
+        }
+    }
+
+    #[test]
+    fn an_unreadable_reply_is_repeated_cut_and_escaped() {
+        let reply = format!("\"\\u001b[2J{}\"", "zz ".repeat(200));
+        let client = || LwsClient::with_transport(Box::new(MockTransport::new(&reply)));
+        let failures = [
+            client().login("4a", "00", false).err(),
+            client().get_address_info("4a", "00").err(),
+            client().get_address_txs("4a", "00").err(),
+        ];
+        for why in failures {
+            let why = why.expect("refused").to_string();
+            assert!(!why.contains('\u{1b}'), "{why}");
+            assert!(why.len() < 400, "{why}");
         }
     }
 

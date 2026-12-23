@@ -28,9 +28,10 @@ impl JsonRpcTransport for UreqTransport {
                 let why = hodl_core::http::error_without_url(e);
                 Error::Network(format!("ureq send: {why}"))
             })?;
-        resp.into_body()
-            .read_to_string()
-            .map_err(|e| Error::Network(format!("ureq read: {e}")))
+        resp.into_body().read_to_string().map_err(|e| {
+            let why = hodl_core::http::error_without_url(e);
+            Error::Network(format!("ureq read: {why}"))
+        })
     }
 }
 
@@ -119,22 +120,25 @@ impl EthRpcClient {
             .ok_or_else(|| Error::Network("missing result field".into()))
     }
 
+    fn hex_string(v: &Value) -> Result<&str> {
+        v.as_str().ok_or_else(|| {
+            let got = server_text(&v.to_string());
+            Error::Network(format!("expected hex string, got {got}"))
+        })
+    }
+
     fn parse_hex_u64(v: &Value) -> Result<u64> {
-        let s = v
-            .as_str()
-            .ok_or_else(|| Error::Network(format!("expected hex string, got {v}")))?;
+        let s = Self::hex_string(v)?;
         let stripped = s.strip_prefix("0x").unwrap_or(s);
         u64::from_str_radix(stripped, 16)
-            .map_err(|e| Error::Network(format!("parse hex u64 '{s}': {e}")))
+            .map_err(|e| Error::Network(format!("parse hex u64 '{}': {e}", server_text(s))))
     }
 
     fn parse_hex_u128(v: &Value) -> Result<u128> {
-        let s = v
-            .as_str()
-            .ok_or_else(|| Error::Network(format!("expected hex string, got {v}")))?;
+        let s = Self::hex_string(v)?;
         let stripped = s.strip_prefix("0x").unwrap_or(s);
         u128::from_str_radix(stripped, 16)
-            .map_err(|e| Error::Network(format!("parse hex u128 '{s}': {e}")))
+            .map_err(|e| Error::Network(format!("parse hex u128 '{}': {e}", server_text(s))))
     }
 
     /// `eth_chainId` — sanity check against expected chain id.
@@ -221,9 +225,7 @@ impl EthRpcClient {
             "eth_call",
             json!([{ "to": to, "data": data_hex }, "latest"]),
         )?;
-        let s = v
-            .as_str()
-            .ok_or_else(|| Error::Network(format!("eth_call: expected hex string, got {v}")))?;
+        let s = Self::hex_string(&v)?;
         let stripped = s.strip_prefix("0x").unwrap_or(s);
         hex::decode(stripped)
             .map_err(|e| Error::Network(format!("eth_call: hex decode failed: {e}")))
@@ -248,6 +250,23 @@ mod tests {
         EthRpcClient::with_transport(Arc::new(MockTransport {
             response: response.to_owned(),
         }))
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_number_is_repeated_cut_and_escaped() {
+        let long = format!("\\u001b[2J{}", "zz ".repeat(200));
+        for result in [format!("\"{long}\""), format!("[\"{long}\"]")] {
+            let client = mock_client(&format!(r#"{{"id":1,"result":{result}}}"#));
+            let failures = [
+                client.eth_gas_price().err(),
+                client.eth_get_balance("0x0").err(),
+            ];
+            for why in failures {
+                let why = why.expect("refused").to_string();
+                assert!(!why.contains('\u{1b}'), "{why}");
+                assert!(why.len() < 400, "{why}");
+            }
+        }
     }
 
     #[test]

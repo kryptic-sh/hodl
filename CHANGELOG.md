@@ -81,6 +81,11 @@ and this project adheres to
   walked on for as long as the server said so. Balances too large to add up no
   longer crash hodl or wrap round to a small number: they stop at the largest
   one hodl holds, about 18.4 ETH or BNB, and are shown as "at least" that.
+- Text from a server is cut short, and its control, direction and zero-width
+  characters are shown escaped wherever hodl repeats it: in errors, on screen,
+  on quitting and in the log. Only some errors were cut, so a server could fill
+  a message or the log, and some kept characters that act on a terminal or
+  change what is read.
 
 ## [0.8.0] - 2026-12-23
 

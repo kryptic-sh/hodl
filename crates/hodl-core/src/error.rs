@@ -41,8 +41,41 @@ const SERVER_TEXT_CHARS: usize = 200;
 /// The length of a hash in hex. A longer run of digits is not one.
 const HASH_HEX_CHARS: usize = 64;
 
-/// A server's error text as far as a message or the log repeats it. A server
-/// may echo the transaction it refused, which names the wallet's addresses.
+/// Whether `c` acts on a terminal, or changes what is read without being seen:
+/// a control, direction or zero-width character, among other invisible ones.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}'
+        )
+}
+
+/// `text` with each character that is [`unseen`] written out as its escape.
+pub fn escape_unseen(text: &str) -> String {
+    let mut shown = String::new();
+    for c in text.chars() {
+        if unseen(c) {
+            shown.extend(c.escape_default());
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
+}
+
+/// Text from a server as far as a message, a screen or the log repeats it.
+///
+/// A server may echo the transaction it refused, which names the wallet's
+/// addresses, and characters that are [`unseen`] are escaped.
 pub fn server_text(text: &str) -> String {
     let mut out = String::new();
     // Each piece is a run of hex digits and the character that ends it.
@@ -57,6 +90,7 @@ pub fn server_text(text: &str) -> String {
             out.push_str(piece);
         }
     }
+    let mut out = escape_unseen(&out);
     if let Some((end, _)) = out.char_indices().nth(SERVER_TEXT_CHARS) {
         out.truncate(end);
         out.push('…');
@@ -74,6 +108,21 @@ mod tests {
         let raw = "0f".repeat(HASH_HEX_CHARS);
         let shown = server_text(&format!("refused {hash}: [0x{raw}] fee"));
         assert_eq!(shown, format!("refused {hash}: [0x…] fee"));
+    }
+
+    #[test]
+    fn control_characters_in_a_server_error_are_shown_escaped() {
+        let shown = server_text("\u{1b}[2J no\r\nfunds\u{9b}");
+        assert_eq!(shown, "\\u{1b}[2J no\\r\\nfunds\\u{9b}");
+    }
+
+    #[test]
+    fn invisible_characters_in_a_server_error_are_shown_escaped() {
+        let shown = server_text("to \u{202e}evil\u{202c} a\u{200b}b\u{2066}\u{feff}");
+        assert_eq!(
+            shown,
+            "to \\u{202e}evil\\u{202c} a\\u{200b}b\\u{2066}\\u{feff}"
+        );
     }
 
     #[test]

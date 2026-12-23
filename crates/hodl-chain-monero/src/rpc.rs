@@ -3,7 +3,7 @@
 //! Only /sendrawtransaction is implemented — M7 covers receive + balance.
 //! Full send requires ring signatures and bulletproofs (post-v1).
 
-use hodl_core::error::{Error, Result};
+use hodl_core::error::{Error, Result, server_text};
 use hodl_core::tx::TxId;
 use serde::{Deserialize, Serialize};
 
@@ -29,9 +29,10 @@ impl RpcTransport for UreqTransport {
                 let why = hodl_core::http::error_without_url(e);
                 Error::Network(format!("daemon post {path}: {why}"))
             })?;
-        resp.into_body()
-            .read_to_string()
-            .map_err(|e| Error::Network(format!("daemon read {path}: {e}")))
+        resp.into_body().read_to_string().map_err(|e| {
+            let why = hodl_core::http::error_without_url(e);
+            Error::Network(format!("daemon read {path}: {why}"))
+        })
     }
 }
 
@@ -73,19 +74,21 @@ impl DaemonRpcClient {
         let body = serde_json::to_string(&req)
             .map_err(|e| Error::Chain(format!("serialize sendrawtransaction: {e}")))?;
         let raw = self.transport.post("/sendrawtransaction", &body)?;
-        let resp: SendRawTxResponse = serde_json::from_str(&raw)
-            .map_err(|e| Error::Network(format!("parse sendrawtransaction: {e}")))?;
+        let resp: SendRawTxResponse = serde_json::from_str(&raw).map_err(|e| {
+            let why = server_text(&e.to_string());
+            Error::Network(format!("parse sendrawtransaction: {why}"))
+        })?;
         if resp.status != "OK" {
             return Err(Error::Chain(format!(
                 "sendrawtransaction failed: {}",
-                resp.reason.as_deref().unwrap_or("unknown error")
+                server_text(resp.reason.as_deref().unwrap_or("unknown error"))
             )));
         }
         // The daemon returns the tx hash in the response; fall back to an
         // echo of the input hex as a best-effort TxId if omitted.
         let txid = resp
             .tx_hash
-            .unwrap_or_else(|| format!("broadcast:{tx_hex}"));
+            .map_or_else(|| format!("broadcast:{tx_hex}"), |hash| server_text(&hash));
         Ok(TxId(txid))
     }
 }
@@ -125,6 +128,27 @@ mod tests {
         let client = DaemonRpcClient::with_transport(Box::new(mock));
         let txid = client.send_raw_transaction("cafecafe").unwrap();
         assert_eq!(txid.0, "deadbeef01234567");
+    }
+
+    #[test]
+    fn what_a_daemon_sends_is_repeated_cut_and_escaped() {
+        let long = format!("\\u001b[2J{}", "zz ".repeat(200));
+        let send = |response: String| {
+            let mock = MockTransport { response };
+            DaemonRpcClient::with_transport(Box::new(mock)).send_raw_transaction("cafe")
+        };
+        let refused = format!(r#"{{"status":"Failed","reason":"{long}"}}"#);
+        let unreadable = format!("\"{long}\"");
+        let accepted = format!(r#"{{"status":"OK","tx_hash":"{long}"}}"#);
+        let shown = [
+            send(refused).unwrap_err().to_string(),
+            send(unreadable).unwrap_err().to_string(),
+            send(accepted).unwrap().0,
+        ];
+        for text in shown {
+            assert!(!text.contains('\u{1b}'), "{text}");
+            assert!(text.len() < 400, "{text}");
+        }
     }
 
     #[test]

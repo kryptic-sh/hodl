@@ -18,6 +18,12 @@ use socket::{Due, Timed, dial, dial_via_socks5, no_reply, timed_out};
 /// with, so that a server cannot have hodl hold an endless one.
 const MAX_REPLY_LEN: u64 = 16 * 1024 * 1024;
 
+/// A reply that is not of the shape `method` answers with. The decoder quotes
+/// what it found.
+fn undecoded(method: &str, e: &serde_json::Error) -> Error {
+    Error::Network(format!("{method} decode: {}", server_text(&e.to_string())))
+}
+
 /// Why a handshake failed, and what to do where rustls' words do not say.
 fn handshake_failure(e: &io::Error) -> String {
     if timed_out(e) {
@@ -255,27 +261,23 @@ impl ElectrumClient {
         let result = self.call("server.version", json!([client_name, protocol_version]))?;
         let server_ver = result[0]
             .as_str()
-            .ok_or_else(|| Error::Network("server.version: missing server version".into()))?
-            .to_owned();
+            .ok_or_else(|| Error::Network("server.version: missing server version".into()))?;
         let proto_ver = result[1]
             .as_str()
-            .ok_or_else(|| Error::Network("server.version: missing protocol version".into()))?
-            .to_owned();
-        Ok((server_ver, proto_ver))
+            .ok_or_else(|| Error::Network("server.version: missing protocol version".into()))?;
+        Ok((server_text(server_ver), server_text(proto_ver)))
     }
 
     /// `blockchain.scripthash.get_balance`.
     pub fn scripthash_get_balance(&mut self, scripthash: &str) -> Result<ScriptHashBalance> {
         let result = self.call("blockchain.scripthash.get_balance", json!([scripthash]))?;
-        serde_json::from_value(result)
-            .map_err(|e| Error::Network(format!("get_balance decode: {e}")))
+        serde_json::from_value(result).map_err(|e| undecoded("get_balance", &e))
     }
 
     /// `blockchain.scripthash.get_history`.
     pub fn scripthash_get_history(&mut self, scripthash: &str) -> Result<Vec<HistoryEntry>> {
         let result = self.call("blockchain.scripthash.get_history", json!([scripthash]))?;
-        serde_json::from_value(result)
-            .map_err(|e| Error::Network(format!("get_history decode: {e}")))
+        serde_json::from_value(result).map_err(|e| undecoded("get_history", &e))
     }
 
     /// Number of history entries for a scripthash — thin wrapper over
@@ -296,8 +298,7 @@ impl ElectrumClient {
     /// `blockchain.scripthash.listunspent` — UTXOs for a scripthash.
     pub fn scripthash_listunspent(&mut self, scripthash: &str) -> Result<Vec<Utxo>> {
         let result = self.call("blockchain.scripthash.listunspent", json!([scripthash]))?;
-        serde_json::from_value(result)
-            .map_err(|e| Error::Network(format!("listunspent decode: {e}")))
+        serde_json::from_value(result).map_err(|e| undecoded("listunspent", &e))
     }
 
     /// `blockchain.transaction.broadcast` — broadcast a raw hex tx. Returns txid.
@@ -807,6 +808,36 @@ mod tests {
         let (sv, pv) = client.server_version("hodl/0.1", "1.4").unwrap();
         assert_eq!(sv, "ElectrumX 1.16.0");
         assert_eq!(pv, "1.4");
+    }
+
+    #[test]
+    fn what_a_server_sends_is_repeated_cut_and_escaped() {
+        let long = format!("\\u001b[2J{}", "zz ".repeat(200));
+        let reply = |result: String| {
+            let response = format!("{{\"id\":1,\"result\":{result}}}\n");
+            ElectrumClient::from_transport(Box::new(MockTransport::new(&response)))
+        };
+        let wrong_shape = format!("\"{long}\"");
+        let failures = [
+            reply(format!("{{\"confirmed\":{wrong_shape}}}"))
+                .scripthash_get_balance("00")
+                .err(),
+            reply(wrong_shape.clone())
+                .scripthash_get_history("00")
+                .err(),
+            reply(wrong_shape.clone())
+                .scripthash_listunspent("00")
+                .err(),
+        ];
+        for why in failures {
+            let why = why.expect("refused").to_string();
+            assert!(why.len() < 400, "{why}");
+        }
+
+        let mut version = reply(format!("[{wrong_shape},\"1.4\"]"));
+        let (server, _) = version.server_version("hodl", "1.4").unwrap();
+        assert!(!server.contains('\u{1b}'), "{server}");
+        assert!(server.len() < 400, "{server}");
     }
 
     #[test]
