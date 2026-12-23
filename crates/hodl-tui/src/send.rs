@@ -1507,11 +1507,16 @@ fn chain_amount_atoms(chain: ChainId, value: f64) -> u128 {
 
 // ── Contact picker source ──────────────────────────────────────────────────
 
+/// The two ends of a long address, cut between characters: a contact's address
+/// is whatever was typed.
 fn short_address(addr: &str) -> String {
-    if addr.len() <= 16 {
+    let chars = addr.chars().count();
+    if chars <= 16 {
         return addr.to_string();
     }
-    format!("{}…{}", &addr[..6], &addr[addr.len() - 4..])
+    let head: String = addr.chars().take(6).collect();
+    let tail: String = addr.chars().skip(chars - 4).collect();
+    format!("{head}…{tail}")
 }
 
 struct ContactPickerSource {
@@ -1826,6 +1831,18 @@ mod tests {
         assert_eq!(picker.visible_entries().len(), 1, "only the BTC contact");
         let (label, _) = &picker.visible_entries()[0];
         assert!(label.contains("Alice BTC"), "label contains contact name");
+    }
+
+    #[test]
+    fn a_contact_whose_address_is_not_ascii_is_listed() {
+        let mut book = make_book();
+        // Bytes 6 and length - 4 both fall inside a character.
+        book.entries[0].address = format!("a{}b", "é".repeat(20));
+        let mut state = SendState::new_with_book(ChainId::Bitcoin, 1_000_000, book);
+        state.open_book_picker();
+        let picker = state.book_picker.as_mut().expect("a picker");
+        let (label, _) = &picker.visible_entries()[0];
+        assert!(label.ends_with("aééééé…éééb"), "{label}");
     }
 
     #[test]

@@ -12,7 +12,6 @@ deletes its file and its line.
 ## Next: 0.8.1
 
 - [A certificate mismatch asks only when no other server connects](cert-mismatch-prompt.md)
-- [A contact's address can panic the send screen](contact-address-panic.md)
 - [Electrum connects have no timeout, and a reply no deadline](electrum-timeouts.md)
 - [A default Electrum server no longer resolves](electrum3-cipig-gone.md) (#19)
 - [The idle lock works only on the Accounts screen](idle-lock.md)

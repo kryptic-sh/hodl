@@ -31,6 +31,8 @@ and this project adheres to
   should be. The most a send may pay per gas is twice the node's gas price plus
   the tip, so that a rise in the price does not leave it waiting. Sends are from
   the first account, and have not been tried on a live network yet.
+- A contact whose address holds non-ASCII characters no longer crashes the Send
+  screen's address book.
 
 ## [0.8.0] - 2026-12-23
 
