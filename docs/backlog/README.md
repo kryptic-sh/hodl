@@ -19,7 +19,6 @@ deletes its file and its line.
 - [A default Electrum server no longer resolves](electrum3-cipig-gone.md) (#19)
 - [Sends on Ethereum and BSC fail](eth-bsc-sends-fail.md)
 - [The idle lock works only on the Accounts screen](idle-lock.md)
-- [hodl cannot spend its own change](own-change-unspendable.md)
 - [No screen shows the fee before a send](send-confirm-screen.md)
 - [The scan-cache key is copied by value and not wiped](scan-cache-key-not-wiped.md)
 

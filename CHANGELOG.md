@@ -8,6 +8,12 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Fixed
+
+- hodl spends its own change on Bitcoin, Litecoin, Dogecoin and Bitcoin Cash. It
+  collected coins from receive addresses only, so change showed in the balance
+  and could not be sent. Change already in your wallet can now be spent.
+
 ## [0.8.0] - 2026-12-23
 
 ### Added

@@ -13,10 +13,13 @@ use crate::psbt::{dsha256, serialize_unsigned_tx_legacy};
 const SEED: [u8; 64] = [7; 64];
 
 /// What the fake server says. It gives all its coins to the first script it is
-/// asked about, which is that of the wallet's first address.
+/// asked about, which is that of the wallet's first address, and
+/// `change_coins` to the script of the first change address.
 #[derive(Default)]
 struct Server {
     coins: Vec<Value>,
+    /// The scripthash of the first change address, and its coins.
+    change_coins: Option<(String, Vec<Value>)>,
     btc_per_kb: f64,
     /// Previous transactions in hex, by the txid they are asked for under.
     /// Each is served once, so asking twice for one fails.
@@ -42,6 +45,12 @@ fn connect(params: NetworkParams, mut server: Server) -> BitcoinChain {
             let request: Value = serde_json::from_str(&request.unwrap()).unwrap();
             let asked = request["params"][0].as_str().unwrap_or_default().to_owned();
             let mut mine = || *funded.get_or_insert_with(|| asked.clone()) == asked;
+            let change = server
+                .change_coins
+                .as_ref()
+                .filter(|(scripthash, _)| *scripthash == asked)
+                .map(|(_, coins)| coins);
+            let history = json!([{ "tx_hash": "00".repeat(32), "height": 1 }]);
             let result = match request["method"].as_str().unwrap() {
                 "blockchain.transaction.get" if server.silent => {
                     std::thread::sleep(REPLY_TIMEOUT * 3);
@@ -56,10 +65,18 @@ fn connect(params: NetworkParams, mut server: Server) -> BitcoinChain {
                     }
                 },
                 "blockchain.scripthash.get_balance" => {
-                    json!({ "confirmed": u64::from(mine()), "unconfirmed": 0 })
+                    let funded = mine() || change.is_some();
+                    json!({ "confirmed": u64::from(funded), "unconfirmed": 0 })
                 }
-                "blockchain.scripthash.get_history" => json!([]),
-                "blockchain.scripthash.listunspent" if mine() => json!(server.coins),
+                "blockchain.scripthash.get_history" => match (mine(), change) {
+                    (false, None) => json!([]),
+                    _ => history,
+                },
+                "blockchain.scripthash.listunspent" => match change {
+                    Some(coins) => json!(coins),
+                    None if mine() => json!(server.coins),
+                    None => json!([]),
+                },
                 "blockchain.estimatefee" => json!(server.btc_per_kb),
                 other => panic!("unexpected {other}"),
             };
@@ -395,4 +412,55 @@ fn an_unconfirmed_litecoin_coin_with_a_mweb_part_is_to_be_waited_for() {
         .to_string();
     assert!(why.contains("wait until it is confirmed"), "{why}");
     assert!(!why.contains("another server"), "{why}");
+}
+
+/// The scripthash a server is asked about for the first change address, and
+/// that address's script and public key.
+fn first_change(params: &NetworkParams, purpose: Purpose) -> (String, Vec<u8>, [u8; 33]) {
+    let pubkey = derive_xprv(&SEED, purpose, params, 0, 1, 0)
+        .unwrap()
+        .public_key()
+        .to_bytes();
+    let hash = hash160(&pubkey);
+    let scripthash = match purpose {
+        Purpose::Bip84 => p2wpkh_scripthash(&hash),
+        _ => p2pkh_scripthash(&hash),
+    };
+    (scripthash, purpose_script(purpose, &hash), pubkey)
+}
+
+#[test]
+fn a_coin_on_the_change_branch_is_spent() {
+    for params in [
+        NetworkParams::BITCOIN_MAINNET,
+        NetworkParams::LITECOIN_MAINNET,
+        NetworkParams::DOGECOIN_MAINNET,
+        NetworkParams::BITCOIN_CASH_MAINNET,
+    ] {
+        let chain_id = params.chain_id;
+        let purpose = BitcoinChain::default_send_purpose(chain_id);
+        let (scripthash, script, pubkey) = first_change(&params, purpose);
+        let (txid, raw) = previous(&script, HELD, 1);
+        let server = Server {
+            change_coins: Some((scripthash, vec![coin(&txid, 0, HELD)])),
+            previous: HashMap::from([(txid, raw)]),
+            ..Server::default()
+        };
+        let to = derive_address(&SEED, purpose, &params, 0, 0, 5).unwrap();
+        let send = SendParams {
+            from: Address::new(String::new(), chain_id),
+            to: Address::new(to, chain_id),
+            amount: Amount::from_atoms(100_000_000, chain_id),
+            fee: rate(10),
+        };
+        let chain = connect(params, server);
+        let built = chain.build_tx_multi_source(&SEED, 0, &send, false, 1);
+        let (coins, hints, change) = built.unwrap_or_else(|e| panic!("{chain_id:?}: {e}"));
+        assert_eq!((hints.len(), hints[0].change, hints[0].index), (1, 1, 0));
+        let signed = chain
+            .sign_multi_source(&SEED, 0, &send, false, &hints, &coins, change)
+            .unwrap();
+        // Signed with the change address's key.
+        assert!(signed.raw.windows(33).any(|w| w == pubkey), "{chain_id:?}");
+    }
 }

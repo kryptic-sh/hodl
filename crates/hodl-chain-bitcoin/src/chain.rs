@@ -409,8 +409,8 @@ impl BitcoinChain {
         Ok((unsigned, keys))
     }
 
-    /// Scan all funded external-chain addresses (change=0) for `account`,
-    /// perform coin selection across the merged UTXO pool, and return the
+    /// Scan the receive and change addresses of `account`, perform coin
+    /// selection across the merged UTXO pool, and return the
     /// selected inputs together with per-input derivation hints and the
     /// computed change amount.
     ///
@@ -444,25 +444,24 @@ impl BitcoinChain {
         _rbf: bool,
         gap_limit: u32,
     ) -> Result<(Vec<Utxo>, Vec<InputHint>, u64)> {
-        use crate::scan::gap_scan;
-
         check_sendable(self.params.chain_id)?;
 
-        // Collect all funded external-chain addresses (change=0).
-        let funded = gap_scan(self, seed, account, 0, gap_limit)?;
+        // The walk of the balance scan, so that what is shown can be spent:
+        // change comes back on the change branch.
+        let used = self.scan_used_addresses(seed, account, gap_limit)?.used;
 
-        // Fetch UTXOs for each funded address and track which (change, index)
+        // Fetch UTXOs for each used address and track which (change, index)
         // owns each UTXO.
         let mut pool: Vec<(Utxo, InputHint)> = Vec::new();
-        for (index, addr, _bal) in &funded {
-            let utxos = self.utxos_for(addr)?;
-            for utxo in utxos {
+        for address in &used {
+            let addr = Address::new(address.address.clone(), self.params.chain_id);
+            for utxo in self.utxos_for(&addr)? {
                 pool.push((
                     utxo,
                     InputHint {
                         account,
-                        change: 0,
-                        index: *index,
+                        change: address.change,
+                        index: address.index,
                     },
                 ));
             }
@@ -1057,10 +1056,9 @@ mod chain_tests {
     /// This exercises the core logic — coin-selection across a multi-address
     /// pool + hint pairing — without needing a live Electrum connection.
     /// The choice of extracted unit test over e2e mock is deliberate: a
-    /// queue-based MockTransport that handles gap_scan's interleaved
-    /// balance/history/listunspent calls per address would require ~150 lines
-    /// of scaffolding for marginal coverage gain over what psbt.rs tests plus
-    /// this test already provide.
+    /// queue-based MockTransport for the scan's interleaved calls would be
+    /// more than this needs; `tests.rs` builds whole sends against a fake
+    /// server.
     #[test]
     fn hint_pairing_multi_address() {
         fn utxo(tx_hash: &str, tx_pos: u32, value: u64) -> Utxo {

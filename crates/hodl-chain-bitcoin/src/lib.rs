@@ -6,7 +6,6 @@ pub mod electrum;
 pub mod network;
 mod prevtx;
 pub mod psbt;
-pub mod scan;
 
 pub use chain::{
     BalanceSplit, BitcoinChain, InputHint, SEQUENCE_FINAL, SEQUENCE_RBF, UsedAddress, WalletScan,

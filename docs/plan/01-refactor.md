@@ -247,8 +247,8 @@ old module re-exports every public item.
    the sequence constants, the multi-source build and sign, `check_coins`,
    `check_sendable`, `checked_fee`), `chain/scan.rs` (`BalanceSplit`,
    `UsedAddress`, `WalletScan`, the scan methods). The scan is a child of
-   `chain`, not part of the crate's `scan.rs`, because it reads private fields
-   and `scripthash_for`. The lib re-exports stay.
+   `chain` because it reads private fields and `scripthash_for`. The lib
+   re-exports stay.
 10. **`psbt.rs`.** `coins.rs` (vsize and `select_coins`), `script.rs` (script
     builders, `decode_p2wpkh_address`, `hash160`, `push_data`), `tx.rs`
     (`Outpoint`, `TxInput`, `TxOutput`, `write_varint`, `dsha256`),
@@ -377,7 +377,6 @@ send on a test network per chain family that can send.
 - The `String` payloads of `hodl_core::Error`: they drop the source error, but
   the crate serves only this app and changing them touches every error site.
 - `UsedAddress::change` as a number: it is stored in the scan cache.
-- `_change` in `gap_scan`: part of the change-spending fix.
 - The `bsc-mainnet` chain id: see "Names on disk".
 - The `entries` table name in the address book and `known_hosts.toml`: no rule
   is broken, and a rename would break both files.
