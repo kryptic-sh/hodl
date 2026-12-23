@@ -59,9 +59,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use tracing::debug;
-use zeroize::{Zeroize, Zeroizing};
 
 use hodl_wallet::UnlockedWallet;
+use hodl_wallet::mnemonic::Seed;
 
 use crate::active_chain::{ActiveChain, PreparedSend, SendOpts};
 use crate::broadcasts::{BroadcastOutcome, PendingBroadcast};
@@ -288,7 +288,7 @@ struct BroadcastPayload {
     chain: ChainId,
     config: Config,
     /// Wiped as it is dropped, whatever ends the thread.
-    seed: Zeroizing<[u8; 64]>,
+    seed: Seed,
     account: u32,
     send_params: hodl_core::SendParams,
     prepared: PreparedSend,
@@ -791,7 +791,7 @@ impl SendState {
         let chain = self.chain;
         let config = self.config.clone();
         // The worker's one copy, wiped as it is dropped.
-        let seed = Zeroizing::new(*seed);
+        let seed = Seed::copy_of(seed);
         let account = self.account;
         let fee_target = self.fee_target_blocks();
         let rbf = self.rbf_checked();
@@ -816,7 +816,7 @@ impl SendState {
             let result = build_thread(
                 chain,
                 &config,
-                &seed,
+                seed.as_bytes(),
                 account,
                 send_params,
                 fee_target,
@@ -995,7 +995,7 @@ fn start_broadcast(payload: BroadcastPayload) -> PendingBroadcast {
 /// Returns a `BroadcastOutcome` (Ok with TxId, Err with message, or TofuMismatch).
 ///
 /// The signing step is deterministic and local (no network), so it runs
-/// outside the retry loop: on success the seed is immediately zeroized and
+/// outside the retry loop: the seed is dropped as soon as it has ended, and
 /// the resulting `SignedTx` (raw bytes, `Clone`-able) is what we re-submit
 /// against alternate endpoints on broadcast failure.
 ///
@@ -1004,11 +1004,10 @@ fn start_broadcast(payload: BroadcastPayload) -> PendingBroadcast {
 /// `MAX_SEND_ATTEMPTS` times. The signed bytes are reused — re-signing on
 /// retry would waste CPU and would not change the tx (deterministic).
 ///
-/// Zeroizes `payload.seed` on **every** exit path so a failed broadcast
-/// doesn't leave a live seed copy in dropped stack memory. This includes the
-/// new TofuMismatch exit path.
+/// `payload.seed` is wiped on **every** exit path: dropped once signing is over,
+/// or with `payload` on an exit before that.
 fn broadcast_thread(
-    mut payload: BroadcastPayload,
+    payload: BroadcastPayload,
     cancel: &Cancel,
     attempt_counter: Arc<AtomicU32>,
     signed_id: &OnceLock<TxId>,
@@ -1031,7 +1030,6 @@ fn broadcast_thread(
     ) {
         Ok(a) => a,
         Err(e) => {
-            payload.seed.zeroize();
             return match send_classify::<()>(payload.chain, "connect", e) {
                 SendAttempt::Done(_) => unreachable!(),
                 SendAttempt::Fatal(msg) | SendAttempt::Retry(msg) => BroadcastOutcome::Err(msg),
@@ -1048,24 +1046,23 @@ fn broadcast_thread(
         }
     };
 
-    let signed = match signing_chain.sign_only(
-        &payload.seed,
+    let signed = signing_chain.sign_only(
+        payload.seed.as_bytes(),
         payload.account,
         &payload.send_params,
         payload.prepared,
-    ) {
+    );
+    // Not needed past signing, so the broadcast retry loop never holds it.
+    drop(payload.seed);
+    let signed = match signed {
         Ok(s) => s,
         Err(e) => {
-            payload.seed.zeroize();
             // Sign failures are always fatal — re-trying with a different
             // server won't change the result (signing is local and
             // deterministic).
             return BroadcastOutcome::Err(format!("{}: sign: {e}", payload.chain.display_name()));
         }
     };
-    // Seed is no longer needed once signing is done. Zero it immediately
-    // so the broadcast retry loop can't accidentally leak it.
-    payload.seed.zeroize();
     // Set before anything is sent: from here a failure names the transaction
     // and says that it may have been sent.
     match signing_chain.tx_id(&signed) {
@@ -2310,7 +2307,7 @@ mod tests {
         BroadcastPayload {
             chain,
             config,
-            seed: Zeroizing::new([7; 64]),
+            seed: Seed::copy_of(&[7; 64]),
             account: 0,
             send_params: hodl_core::SendParams {
                 from: Address::new(String::new(), chain),

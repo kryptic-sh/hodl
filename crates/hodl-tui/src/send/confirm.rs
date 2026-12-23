@@ -6,11 +6,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hodl_core::ChainId;
+use hodl_wallet::mnemonic::Seed;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
-use zeroize::Zeroizing;
 
 use super::{BroadcastPayload, Phase, SendState, start_broadcast};
 use crate::active_chain::{PreparedSend, Summary, coin_amount};
@@ -93,7 +93,7 @@ impl SendState {
         self.phase = Phase::Broadcasting(start_broadcast(BroadcastPayload {
             chain: self.chain,
             config: self.config.clone(),
-            seed: Zeroizing::new(*seed),
+            seed: Seed::copy_of(seed),
             account: self.account,
             send_params: quote.send_params,
             prepared: quote.prepared,

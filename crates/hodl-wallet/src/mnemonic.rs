@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 use bip39::{Language, Mnemonic};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::error::{Result, WalletError};
 
@@ -39,11 +39,21 @@ const LONGEST_WORD: usize = 8;
 /// Room for any phrase: 24 of the longest words and the spaces between them.
 const PHRASE_MAX_BYTES: usize = 24 * LONGEST_WORD + 23;
 
-/// Plaintext seed bytes (64 bytes per BIP-39).
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct Seed(pub [u8; 64]);
+/// Plaintext seed bytes (64 bytes per BIP-39), wiped on drop. They are kept
+/// behind a pointer, so that moving a `Seed` leaves no copy of them behind.
+pub struct Seed(Box<Zeroizing<[u8; 64]>>);
+
+impl ZeroizeOnDrop for Seed {}
 
 impl Seed {
+    /// A seed holding a copy of `bytes`.
+    pub fn copy_of(bytes: &[u8; 64]) -> Self {
+        // Filled where it stays: boxing a filled array would leave it behind.
+        let mut seed = Box::new(Zeroizing::new([0u8; 64]));
+        seed.copy_from_slice(bytes);
+        Self(seed)
+    }
+
     pub fn as_bytes(&self) -> &[u8; 64] {
         &self.0
     }
@@ -90,7 +100,7 @@ pub fn parse(phrase: &str) -> Result<Mnemonic> {
 
 /// Derive 64-byte BIP-39 seed from a parsed mnemonic and optional passphrase.
 pub fn to_seed(mnemonic: &Mnemonic, passphrase: &str) -> Seed {
-    Seed(mnemonic.to_seed(passphrase))
+    Seed::copy_of(&Zeroizing::new(mnemonic.to_seed(passphrase)))
 }
 
 #[cfg(test)]
@@ -179,6 +189,17 @@ mod tests {
             assert_eq!(*text, m.to_string());
             assert_eq!(text.capacity(), PHRASE_MAX_BYTES);
         }
+    }
+
+    #[test]
+    fn a_moved_seed_stays_where_it_is() {
+        fn wipes<T: ZeroizeOnDrop>(_: &T) {}
+        let seed = Seed::copy_of(&[7; 64]);
+        wipes(&seed);
+        let at = seed.as_bytes().as_ptr();
+        let moved = Box::new(seed);
+        assert_eq!(moved.as_bytes().as_ptr(), at);
+        assert_eq!(moved.as_bytes(), &[7; 64]);
     }
 
     #[test]

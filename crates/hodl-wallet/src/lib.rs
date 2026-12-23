@@ -86,17 +86,12 @@ impl Wallet {
     pub fn unlock(&self, password: &[u8]) -> Result<UnlockedWallet> {
         let blob = std::fs::read(&self.vault_path)?;
         let pt = vault::decrypt(&blob, password)?;
-        if pt.seed.len() != 64 {
-            return Err(WalletError::VaultFormat(format!(
-                "expected 64-byte seed, got {}",
-                pt.seed.len()
-            )));
-        }
-        let mut seed_bytes = [0u8; 64];
-        seed_bytes.copy_from_slice(&pt.seed);
+        let seed: &[u8; 64] = pt.seed.as_slice().try_into().map_err(|_| {
+            WalletError::VaultFormat(format!("expected 64-byte seed, got {}", pt.seed.len()))
+        })?;
         Ok(UnlockedWallet {
             name: self.name.clone(),
-            seed: Seed(seed_bytes),
+            seed: Seed::copy_of(seed),
         })
     }
 }
@@ -134,7 +129,7 @@ impl UnlockedWallet {
     /// (scan results, etc) under this wallet. Cheap (single SHA-256) — safe to
     /// recompute as needed; the seed is the only sensitive input.
     pub fn cache_key(&self) -> [u8; cache::KEY_LEN] {
-        cache::derive_cache_key(&self.seed.0)
+        cache::derive_cache_key(self.seed.as_bytes())
     }
 }
 

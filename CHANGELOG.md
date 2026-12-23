@@ -146,6 +146,9 @@ and this project adheres to
 - The key made from the vault password and the decrypted contents of the vault
   are wiped however opening or writing it ends. A wrong password left the key in
   memory, and the decrypted seed was never wiped.
+- Unlocking a wallet and sending left copies of the wallet's seed in memory.
+  Each copy hodl keeps now stays where it was written and is wiped when dropped:
+  the open wallet's on lock, a send's once it is signed.
 
 ## [0.8.0] - 2026-12-23
 
