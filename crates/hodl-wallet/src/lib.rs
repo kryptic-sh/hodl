@@ -18,14 +18,30 @@ pub mod vault;
 pub use meta::WalletMeta;
 
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use zeroize::{
+    ZeroizeOnDrop,
+    Zeroizing,
+};
 
-use crate::derive::{ExtendedPrivKey, derive_path, master_from_seed};
-use crate::error::{Result, WalletError};
+use crate::derive::{
+    ExtendedPrivKey,
+    derive_path,
+    master_from_seed,
+};
+use crate::error::{
+    Result,
+    WalletError,
+};
 use crate::mnemonic::Seed;
-use crate::vault::{KdfParams, VaultPlaintext};
+use crate::vault::{
+    KdfParams,
+    VaultPlaintext,
+};
 
 /// A copy of `secret` on the heap, wiped on drop. Moving the box leaves no copy
 /// of the bytes behind.

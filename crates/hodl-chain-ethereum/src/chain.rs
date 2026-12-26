@@ -1,7 +1,19 @@
 use hodl_config::TokenSpec;
-use hodl_core::error::{Error, Result};
+use hodl_core::error::{
+    Error,
+    Result,
+};
 use hodl_core::{
-    Address, Amount, Chain, ChainId, FeeRate, PrivateKeyBytes, SendParams, SignedTx, TxId, TxRef,
+    Address,
+    Amount,
+    Chain,
+    ChainId,
+    FeeRate,
+    PrivateKeyBytes,
+    SendParams,
+    SignedTx,
+    TxId,
+    TxRef,
     UnsignedTx,
 };
 use tracing::debug;
@@ -11,7 +23,11 @@ use crate::derive;
 use crate::erc20;
 use crate::network::NetworkParams;
 use crate::rpc::EthRpcClient;
-use crate::tx::{Eip1559Tx, keccak256, sign};
+use crate::tx::{
+    Eip1559Tx,
+    keccak256,
+    sign,
+};
 
 /// No account holding anything is taken at this index or past it, far above
 /// what a wallet comes to: a server that reports a balance for every address
@@ -284,7 +300,10 @@ impl Chain for EthereumChain {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{
+        AtomicU32,
+        Ordering,
+    };
 
     use super::*;
     use crate::rpc::JsonRpcTransport;

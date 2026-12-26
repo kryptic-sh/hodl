@@ -1,10 +1,19 @@
 //! Reading and writing a TOML file of the user's: config, address book, known
 //! hosts.
 
-use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs::{
+    File,
+    OpenOptions,
+};
+use std::io::{
+    ErrorKind,
+    Write,
+};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
 
 use serde::de::DeserializeOwned;
 

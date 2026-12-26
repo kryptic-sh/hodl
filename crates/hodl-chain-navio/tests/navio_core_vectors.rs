@@ -8,7 +8,13 @@
 
 use hodl_chain_navio::keys::BlsctKeys;
 use hodl_chain_navio::scalar::scalar_from_be_bytes;
-use hodl_chain_navio::{MAINNET_HRP, REGTEST_HRP, TESTNET_HRP, decode_address, encode_address};
+use hodl_chain_navio::{
+    MAINNET_HRP,
+    REGTEST_HRP,
+    TESTNET_HRP,
+    decode_address,
+    encode_address,
+};
 
 /// Expected addresses for account 0, sub-address indices 0..10.
 const EXPECTED: [&str; 10] = [

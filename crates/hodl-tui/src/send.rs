@@ -35,46 +35,136 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{
+    AtomicBool,
+    AtomicU32,
+    Ordering,
+};
+use std::sync::mpsc::{
+    self,
+    Receiver,
+};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{
+    Duration,
+    Instant,
+    SystemTime,
+};
 
 use crate::keys;
 use anyhow::Result;
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use hjkl_editor_tui::form::{FormPalette, draw_form};
+use crossterm::event::{
+    Event,
+    KeyCode,
+    KeyEventKind,
+    KeyModifiers,
+};
+use hjkl_editor_tui::form::{
+    FormPalette,
+    draw_form,
+};
 use hjkl_form::{
-    CheckboxField, Field, FieldMeta, Form, FormMode, SelectField, SubmitField, TextFieldEditor,
+    CheckboxField,
+    Field,
+    FieldMeta,
+    Form,
+    FormMode,
+    SelectField,
+    SubmitField,
+    TextFieldEditor,
     Validator,
 };
-use hjkl_picker::{PickerAction, PickerEvent, PickerLogic};
-use hodl_chain_bitcoin::{NetworkParams as BtcNetworkParams, WalletScan, check_sendable};
-use hodl_config::{AddressBook, Config, ConfigError, Contact, KnownHosts};
-use hodl_core::{Address, Amount, Cancel, CancelOnDrop, ChainId, FeeRate, TxId};
+use hjkl_picker::{
+    PickerAction,
+    PickerEvent,
+    PickerLogic,
+};
+use hodl_chain_bitcoin::{
+    NetworkParams as BtcNetworkParams,
+    WalletScan,
+    check_sendable,
+};
+use hodl_config::{
+    AddressBook,
+    Config,
+    ConfigError,
+    Contact,
+    KnownHosts,
+};
+use hodl_core::{
+    Address,
+    Amount,
+    Cancel,
+    CancelOnDrop,
+    ChainId,
+    FeeRate,
+    TxId,
+};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::layout::{
+    Alignment,
+    Constraint,
+    Direction,
+    Layout,
+    Rect,
+};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
+use ratatui::widgets::{
+    Block,
+    Borders,
+    Clear,
+    Paragraph,
+    Wrap,
+};
 use tracing::debug;
 
 use hodl_wallet::UnlockedWallet;
 use hodl_wallet::mnemonic::Seed;
 
-use crate::active_chain::{ActiveChain, PreparedSend, SendOpts};
-use crate::broadcasts::{BroadcastOutcome, PendingBroadcast};
+use crate::active_chain::{
+    ActiveChain,
+    PreparedSend,
+    SendOpts,
+};
+use crate::broadcasts::{
+    BroadcastOutcome,
+    PendingBroadcast,
+};
 use crate::events;
-use crate::format::{format_amount, parse_amount};
-use crate::help::{HelpAction, HelpOverlay};
+use crate::format::{
+    format_amount,
+    parse_amount,
+};
+use crate::help::{
+    HelpAction,
+    HelpOverlay,
+};
 use crate::idle::IdleTimer;
-use crate::retry::{self, MAX_ATTEMPTS as MAX_SEND_ATTEMPTS};
-use crate::tofu_overlay::{TofuAction, TofuOverlay, trust_new};
+use crate::retry::{
+    self,
+    MAX_ATTEMPTS as MAX_SEND_ATTEMPTS,
+};
+use crate::tofu_overlay::{
+    TofuAction,
+    TofuOverlay,
+    trust_new,
+};
 
 mod confirm;
 
-use confirm::{Quote, draw_confirm};
+use confirm::{
+    Quote,
+    draw_confirm,
+};
 
 // ── Field indices ──────────────────────────────────────────────────────────
 
@@ -1723,7 +1813,10 @@ impl PickerLogic for ContactPickerSource {
 
 #[cfg(test)]
 mod tests {
-    use super::confirm::{CONFIRM_QUIET, QUOTE_MAX_AGE};
+    use super::confirm::{
+        CONFIRM_QUIET,
+        QUOTE_MAX_AGE,
+    };
     use super::*;
     use crate::broadcasts::LeftBroadcasts;
 
@@ -2127,7 +2220,12 @@ mod tests {
     fn fake_node(
         mut answer: impl FnMut(&str) -> String + Send + 'static,
     ) -> (String, Receiver<String>, mpsc::Sender<()>) {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{
+            BufRead,
+            BufReader,
+            Read,
+            Write,
+        };
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

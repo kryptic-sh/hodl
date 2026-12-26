@@ -16,7 +16,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use hodl_chain_bitcoin::electrum::ElectrumClient;
-use hodl_config::{Config, Endpoint};
+use hodl_config::{
+    Config,
+    Endpoint,
+};
 
 /// Per-probe result sent back from the worker thread.
 struct ProbeResult {

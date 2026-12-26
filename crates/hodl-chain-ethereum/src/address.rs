@@ -1,5 +1,11 @@
-use hodl_core::error::{Error, Result};
-use tiny_keccak::{Hasher, Keccak};
+use hodl_core::error::{
+    Error,
+    Result,
+};
+use tiny_keccak::{
+    Hasher,
+    Keccak,
+};
 
 fn keccak256(data: &[u8]) -> [u8; 32] {
     let mut h = Keccak::v256();

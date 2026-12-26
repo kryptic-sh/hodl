@@ -13,9 +13,24 @@ pub mod tx;
 
 pub use address::Address;
 pub use amount::Amount;
-pub use cancel::{Cancel, CancelOnDrop};
+pub use cancel::{
+    Cancel,
+    CancelOnDrop,
+};
 pub use chain::ChainId;
-pub use chain_trait::{Chain, PrivateKeyBytes};
-pub use error::{Error, Result};
+pub use chain_trait::{
+    Chain,
+    PrivateKeyBytes,
+};
+pub use error::{
+    Error,
+    Result,
+};
 pub use fee::FeeRate;
-pub use tx::{SendParams, SignedTx, TxId, TxRef, UnsignedTx};
+pub use tx::{
+    SendParams,
+    SignedTx,
+    TxId,
+    TxRef,
+    UnsignedTx,
+};

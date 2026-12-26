@@ -3,9 +3,16 @@
 //! Only /sendrawtransaction is implemented — M7 covers receive + balance.
 //! Full send requires ring signatures and bulletproofs (post-v1).
 
-use hodl_core::error::{Error, Result, server_text};
+use hodl_core::error::{
+    Error,
+    Result,
+    server_text,
+};
 use hodl_core::tx::TxId;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 /// Swappable transport for testing without a real daemon.
 pub trait RpcTransport: Send + Sync {

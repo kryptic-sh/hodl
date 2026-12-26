@@ -7,14 +7,29 @@
 //! No file is written until the first `save()` call — in keeping with the
 //! project-wide policy of never auto-creating default config files.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+};
+use std::fs::{
+    File,
+    OpenOptions,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use crate::error::ConfigError;
-use crate::file::{load_toml, write_atomic};
+use crate::file::{
+    load_toml,
+    write_atomic,
+};
 
 /// Pinned SHA-256 fingerprints of Electrum server leaf certs, indexed by
 /// `host:port` string. Loaded from `<data_root>/known_hosts.toml` at startup;

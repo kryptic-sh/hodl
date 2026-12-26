@@ -3,12 +3,30 @@
 //! because `hjkl_editor_tui::form` has no masked field.
 
 use crossterm::event::KeyCode;
-use hjkl_form::{Field, Form, FormMode, TextFieldEditor};
+use hjkl_form::{
+    Field,
+    Form,
+    FormMode,
+    TextFieldEditor,
+};
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Widget};
+use ratatui::layout::{
+    Alignment,
+    Rect,
+};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
+use ratatui::widgets::{
+    Paragraph,
+    Widget,
+};
 use zeroize::Zeroizing;
 
 /// The key that shows the focused field, and hides it again.
@@ -250,7 +268,11 @@ pub(crate) fn draw_form(
 
 #[cfg(test)]
 mod tests {
-    use hjkl_form::{FieldMeta, Input, Key};
+    use hjkl_form::{
+        FieldMeta,
+        Input,
+        Key,
+    };
     use zeroize::ZeroizeOnDrop;
 
     use super::*;

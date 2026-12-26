@@ -1,11 +1,26 @@
 //! The client's sockets: how they are dialled, and how long each is waited on.
 
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{
+    self,
+    ErrorKind,
+    Read,
+    Write,
+};
 use std::net::TcpStream;
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::{
+    Arc,
+    Mutex,
+    mpsc,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use hodl_core::error::{Error, Result};
+use hodl_core::error::{
+    Error,
+    Result,
+};
 use hodl_core::proxy::parse_socks5_url;
 
 /// How long a server may stay silent, in a handshake or over a reply. Tests

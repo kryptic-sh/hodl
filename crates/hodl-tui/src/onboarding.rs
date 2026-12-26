@@ -13,30 +13,74 @@ use std::time::Duration;
 
 use crate::keys;
 use anyhow::Result;
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event,
+    KeyCode,
+    KeyEventKind,
+    KeyModifiers,
+};
 #[cfg(feature = "keyring")]
 use hjkl_form::CheckboxField;
 use hjkl_form::{
-    Field, FieldMeta, Form, FormMode, SelectField, SubmitField, TextFieldEditor, Validator,
+    Field,
+    FieldMeta,
+    Form,
+    FormMode,
+    SelectField,
+    SubmitField,
+    TextFieldEditor,
+    Validator,
 };
 use ratatui::Terminal;
 use ratatui::backend::Backend;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::layout::{
+    Alignment,
+    Constraint,
+    Direction,
+    Layout,
+    Rect,
+};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
+use ratatui::widgets::{
+    Block,
+    Borders,
+    Paragraph,
+};
 use zeroize::Zeroizing;
 
 use hodl_wallet::Wallet;
-use hodl_wallet::mnemonic::{self, WordCount};
+use hodl_wallet::mnemonic::{
+    self,
+    WordCount,
+};
 use hodl_wallet::vault::KdfParams;
 #[cfg(feature = "keyring")]
-use hodl_wallet::{WalletMeta, keyring as wallet_keyring};
+use hodl_wallet::{
+    WalletMeta,
+    keyring as wallet_keyring,
+};
 
 use crate::events;
-use crate::help::{HelpAction, HelpOverlay};
+use crate::help::{
+    HelpAction,
+    HelpOverlay,
+};
 use crate::idle::IdleTimer;
-use crate::secret_form::{self, REVEAL_KEY, REVEAL_KEY_NAME, Scroll, secret_text};
+use crate::secret_form::{
+    self,
+    REVEAL_KEY,
+    REVEAL_KEY_NAME,
+    Scroll,
+    secret_text,
+};
 
 /// Result of onboarding — either a ready wallet or a user quit.
 #[derive(Debug)]

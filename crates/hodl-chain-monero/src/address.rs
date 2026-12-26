@@ -5,7 +5,10 @@
 //! Encoded with Monero's base58 variant: 8-byte blocks → 11-char blocks,
 //! final partial block uses a shorter encoded width.
 
-use tiny_keccak::{Hasher, Keccak};
+use tiny_keccak::{
+    Hasher,
+    Keccak,
+};
 
 fn keccak256(input: &[u8]) -> [u8; 32] {
     let mut k = Keccak::v256();

@@ -1,18 +1,45 @@
-use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{
+    self,
+    BufRead,
+    BufReader,
+    ErrorKind,
+    Read,
+    Write,
+};
 use std::net::TcpStream;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
 use hodl_core::Cancel;
-use hodl_core::error::{Error, Result, server_text};
+use hodl_core::error::{
+    Error,
+    Result,
+    server_text,
+};
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use serde_json::{
+    Value,
+    json,
+};
+use sha2::{
+    Digest,
+    Sha256,
+};
 
 mod socket;
 
 #[cfg(test)]
 pub(crate) use socket::REPLY_TIMEOUT;
-use socket::{Due, Timed, dial, dial_via_socks5, no_reply, timed_out};
+use socket::{
+    Due,
+    Timed,
+    dial,
+    dial_via_socks5,
+    no_reply,
+    timed_out,
+};
 
 /// The longest reply read, far above what any request made here is answered
 /// with, so that a server cannot have hodl hold an endless one.
@@ -372,11 +399,21 @@ fn electrum_tls_config(
     presented: Arc<Mutex<Option<String>>>,
 ) -> Result<Arc<rustls::ClientConfig>> {
     use rustls::ClientConfig;
-    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-    use rustls::crypto::{
-        WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature,
+    use rustls::client::danger::{
+        HandshakeSignatureValid,
+        ServerCertVerified,
+        ServerCertVerifier,
     };
-    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::crypto::{
+        WebPkiSupportedAlgorithms,
+        verify_tls12_signature,
+        verify_tls13_signature,
+    };
+    use rustls::pki_types::{
+        CertificateDer,
+        ServerName,
+        UnixTime,
+    };
     use rustls::server::ParsedCertificate;
 
     #[derive(Debug)]
@@ -517,14 +554,23 @@ mod test_server;
 #[cfg(test)]
 mod tests {
     use super::socket::DEADLINE;
-    use super::test_server::{serve, server_config};
+    use super::test_server::{
+        serve,
+        server_config,
+    };
     use super::*;
     use rustls::pki_types::CertificateDer;
     use rustls::pki_types::pem::PemObject;
-    use rustls::{ServerConnection, SupportedProtocolVersion};
+    use rustls::{
+        ServerConnection,
+        SupportedProtocolVersion,
+    };
     use std::io::Cursor;
     use std::net::TcpListener;
-    use std::time::{Duration, Instant};
+    use std::time::{
+        Duration,
+        Instant,
+    };
 
     // Keys and certificates of the test server, made for these tests alone.
     const CERT_V3: &[u8] = include_bytes!("../testdata/test-only-a-v3.cert.pem");

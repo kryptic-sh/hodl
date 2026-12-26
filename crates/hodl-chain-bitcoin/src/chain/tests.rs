@@ -1,17 +1,37 @@
 //! Sends built against a fake Electrum server.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{
+    BufRead,
+    BufReader,
+    Write,
+};
+use std::net::{
+    TcpListener,
+    TcpStream,
+};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{
+    AtomicUsize,
+    Ordering,
+};
 
-use serde_json::{Value, json};
+use serde_json::{
+    Value,
+    json,
+};
 
 use super::*;
 use crate::electrum::REPLY_TIMEOUT;
-use crate::prevtx::tests::{BIP_143, BLOCK_170};
-use crate::psbt::{bip143_sighash, dsha256, serialize_unsigned_tx_legacy};
+use crate::prevtx::tests::{
+    BIP_143,
+    BLOCK_170,
+};
+use crate::psbt::{
+    bip143_sighash,
+    dsha256,
+    serialize_unsigned_tx_legacy,
+};
 
 const SEED: [u8; 64] = [7; 64];
 
@@ -583,7 +603,10 @@ fn a_coin_on_the_change_branch_is_spent() {
 #[test]
 fn each_input_is_signed_with_the_key_of_its_own_address() {
     use k256::ecdsa::signature::hazmat::PrehashVerifier;
-    use k256::ecdsa::{Signature, VerifyingKey};
+    use k256::ecdsa::{
+        Signature,
+        VerifyingKey,
+    };
 
     let params = NetworkParams::BITCOIN_MAINNET;
     // Nothing to read: signing asks no server.

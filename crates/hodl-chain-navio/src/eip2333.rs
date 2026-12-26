@@ -5,11 +5,21 @@
 //! with SHA-256 on every round, including the first.
 
 use bls12_381::Scalar;
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::{Digest, Sha256};
+use hmac::{
+    Hmac,
+    KeyInit,
+    Mac,
+};
+use sha2::{
+    Digest,
+    Sha256,
+};
 use zeroize::Zeroize;
 
-use crate::scalar::{scalar_from_be_bytes, scalar_to_be_bytes};
+use crate::scalar::{
+    scalar_from_be_bytes,
+    scalar_to_be_bytes,
+};
 
 type HmacSha256 = Hmac<Sha256>;
 

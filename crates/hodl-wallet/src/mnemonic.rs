@@ -5,11 +5,20 @@
 
 use std::fmt::Write as _;
 
-use bip39::{Language, Mnemonic};
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use bip39::{
+    Language,
+    Mnemonic,
+};
+use zeroize::{
+    ZeroizeOnDrop,
+    Zeroizing,
+};
 
 use crate::boxed_secret;
-use crate::error::{Result, WalletError};
+use crate::error::{
+    Result,
+    WalletError,
+};
 
 /// Number of words in a BIP-39 mnemonic.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

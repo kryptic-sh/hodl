@@ -2,7 +2,11 @@
 
 use std::time::Duration;
 
-use crate::error::{Error, Result, server_text};
+use crate::error::{
+    Error,
+    Result,
+    server_text,
+};
 use crate::proxy::socks5_authority;
 
 /// How long to wait for a TCP connection before giving up.
@@ -63,8 +67,14 @@ pub fn error_without_url(e: ureq::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
+    use std::io::{
+        Read,
+        Write,
+    };
+    use std::net::{
+        TcpListener,
+        TcpStream,
+    };
     use std::time::Instant;
 
     use super::*;

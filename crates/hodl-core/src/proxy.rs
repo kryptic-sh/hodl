@@ -1,6 +1,9 @@
 //! SOCKS5 proxy URL parsing utilities.
 
-use crate::error::{Error, Result};
+use crate::error::{
+    Error,
+    Result,
+};
 
 /// The error for a proxy URL hodl cannot use. It names the setting and never
 /// repeats the URL, which can hold a password.

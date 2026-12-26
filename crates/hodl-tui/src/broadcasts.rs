@@ -4,11 +4,21 @@
 //! already be with a server: the user is told how it ended instead.
 
 use std::sync::atomic::AtomicU32;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Arc, OnceLock};
+use std::sync::mpsc::{
+    Receiver,
+    TryRecvError,
+};
+use std::sync::{
+    Arc,
+    OnceLock,
+};
 
 use hodl_core::error::escape_unseen;
-use hodl_core::{Cancel, ChainId, TxId};
+use hodl_core::{
+    Cancel,
+    ChainId,
+    TxId,
+};
 
 /// What to say of a broadcast that was not seen to succeed.
 const UNSURE: &str = "may have been sent; check before sending again";

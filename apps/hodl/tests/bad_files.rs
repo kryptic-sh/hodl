@@ -1,8 +1,14 @@
 //! A settings file that does not load stops the built binary before the TUI.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{
+    Command,
+    Stdio,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 /// Put `content` at `file`, start hodl with its config and data under
 /// `home`, and check the refusal. Returns stderr.

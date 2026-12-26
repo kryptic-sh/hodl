@@ -10,12 +10,25 @@
 //!   spend_key = sc_reduce32(keccak256(bip32_private_key_at(m/44'/128'/0'/0/0)))
 //!   view_key  = sc_reduce32(keccak256(spend_key))
 
-use bip32::{DerivationPath, XPrv};
+use bip32::{
+    DerivationPath,
+    XPrv,
+};
 use curve25519_dalek::edwards::EdwardsPoint;
 use curve25519_dalek::scalar::Scalar;
-use hodl_core::error::{Error, Result};
-use tiny_keccak::{Hasher, Keccak};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use hodl_core::error::{
+    Error,
+    Result,
+};
+use tiny_keccak::{
+    Hasher,
+    Keccak,
+};
+use zeroize::{
+    Zeroize,
+    ZeroizeOnDrop,
+    Zeroizing,
+};
 
 /// Spend and view key pair derived from a BIP-39 seed via the Ledger scheme.
 #[derive(Zeroize, ZeroizeOnDrop)]

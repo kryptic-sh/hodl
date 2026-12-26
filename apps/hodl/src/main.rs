@@ -1,19 +1,39 @@
 use std::fs::OpenOptions;
-use std::io::{self, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::io::{
+    self,
+    IsTerminal,
+    Write,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::Mutex;
 
-use anyhow::{Context, Result};
+use anyhow::{
+    Context,
+    Result,
+};
 use clap::error::ErrorKind;
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{
+    CommandFactory,
+    Parser,
+    Subcommand,
+};
 use clap_complete::Shell;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 #[cfg(feature = "keyring")]
-use hodl_wallet::{WalletMeta, keyring as wallet_keyring};
-use hodl_wallet::{private, storage};
+use hodl_wallet::{
+    WalletMeta,
+    keyring as wallet_keyring,
+};
+use hodl_wallet::{
+    private,
+    storage,
+};
 
 /// ASCII-art banner. Single source of truth lives at
 /// `crates/hodl-tui/src/splash/art.txt` — also embedded by

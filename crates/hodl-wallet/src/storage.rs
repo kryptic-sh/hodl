@@ -1,8 +1,14 @@
 //! Vault file paths under `$XDG_DATA_HOME/hodl/wallets/`.
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
-use crate::error::{Result, WalletError};
+use crate::error::{
+    Result,
+    WalletError,
+};
 use crate::private;
 
 /// Default data root: `$XDG_DATA_HOME/hodl/`.

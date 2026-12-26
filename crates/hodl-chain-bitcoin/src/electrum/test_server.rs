@@ -7,9 +7,19 @@ use std::sync::Arc;
 
 use rustls::crypto::ring;
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::sign::{CertifiedKey, SingleCertAndKey};
-use rustls::{ServerConfig, ServerConnection, SupportedProtocolVersion};
+use rustls::pki_types::{
+    CertificateDer,
+    PrivateKeyDer,
+};
+use rustls::sign::{
+    CertifiedKey,
+    SingleCertAndKey,
+};
+use rustls::{
+    ServerConfig,
+    ServerConnection,
+    SupportedProtocolVersion,
+};
 
 /// What a server of `version` needs to present `cert` and sign with `key`
 /// (both PEM).

@@ -2,23 +2,65 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use zeroize::Zeroizing;
 
-use hodl_core::error::{Error, Result};
+use hodl_core::error::{
+    Error,
+    Result,
+};
 use hodl_core::{
-    Address, Amount, Chain, ChainId, FeeRate, PrivateKeyBytes, SendParams, SignedTx, TxId, TxRef,
+    Address,
+    Amount,
+    Chain,
+    ChainId,
+    FeeRate,
+    PrivateKeyBytes,
+    SendParams,
+    SignedTx,
+    TxId,
+    TxRef,
     UnsignedTx,
 };
 
-use crate::derive::{AccountPublicKey, Purpose, derive_address, derive_xprv};
-use crate::electrum::{ElectrumClient, Utxo, p2pkh_scripthash, p2sh_scripthash, p2wpkh_scripthash};
+use crate::derive::{
+    AccountPublicKey,
+    Purpose,
+    derive_address,
+    derive_xprv,
+};
+use crate::electrum::{
+    ElectrumClient,
+    Utxo,
+    p2pkh_scripthash,
+    p2sh_scripthash,
+    p2wpkh_scripthash,
+};
 use crate::network::NetworkParams;
-use crate::prevtx::{UNREADABLE, output_of, txid};
+use crate::prevtx::{
+    UNREADABLE,
+    output_of,
+    txid,
+};
 use crate::psbt::{
-    Outpoint, TxInput, TxOutput, decode_p2wpkh_address, estimate_vsize, hash160, in_coins,
-    p2pkh_script, p2sh_p2wpkh_redeem_script, p2sh_script, p2wpkh_script, select_for_send,
-    sign_inputs, sign_inputs_legacy_p2pkh, sign_inputs_p2sh_p2wpkh,
+    Outpoint,
+    TxInput,
+    TxOutput,
+    decode_p2wpkh_address,
+    estimate_vsize,
+    hash160,
+    in_coins,
+    p2pkh_script,
+    p2sh_p2wpkh_redeem_script,
+    p2sh_script,
+    p2wpkh_script,
+    select_for_send,
+    sign_inputs,
+    sign_inputs_legacy_p2pkh,
+    sign_inputs_p2sh_p2wpkh,
 };
 
 /// No used address is taken at this index of a branch or past it, far above
@@ -1076,7 +1118,13 @@ mod chain_tests {
         use crate::derive::derive_xprv;
         use crate::network::NetworkParams;
         use crate::psbt::{
-            Outpoint, TxInput, TxOutput, decode_p2wpkh_address, hash160, p2wpkh_script, sign_inputs,
+            Outpoint,
+            TxInput,
+            TxOutput,
+            decode_p2wpkh_address,
+            hash160,
+            p2wpkh_script,
+            sign_inputs,
         };
 
         // Arbitrary 64-byte seed; no mnemonic dependency needed here.

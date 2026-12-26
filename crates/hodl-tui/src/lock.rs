@@ -25,32 +25,86 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{
+    self,
+    Receiver,
+};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::keys;
 use anyhow::Result;
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use hjkl_form::{Field, FieldMeta, Form, FormMode, TextFieldEditor};
-use hjkl_picker::{PickerAction, PickerEvent, PickerLogic};
+use crossterm::event::{
+    Event,
+    KeyCode,
+    KeyEventKind,
+    KeyModifiers,
+};
+use hjkl_form::{
+    Field,
+    FieldMeta,
+    Form,
+    FormMode,
+    TextFieldEditor,
+};
+use hjkl_picker::{
+    PickerAction,
+    PickerEvent,
+    PickerLogic,
+};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
-use zeroize::{Zeroize, Zeroizing};
+use ratatui::layout::{
+    Alignment,
+    Constraint,
+    Direction,
+    Layout,
+    Rect,
+};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
+use ratatui::widgets::{
+    Block,
+    Borders,
+    Clear,
+    Paragraph,
+};
+use zeroize::{
+    Zeroize,
+    Zeroizing,
+};
 
-use hodl_wallet::{UnlockedWallet, Wallet, private, storage::list_wallets};
+use hodl_wallet::{
+    UnlockedWallet,
+    Wallet,
+    private,
+    storage::list_wallets,
+};
 #[cfg(feature = "keyring")]
-use hodl_wallet::{WalletMeta, keyring as wallet_keyring};
+use hodl_wallet::{
+    WalletMeta,
+    keyring as wallet_keyring,
+};
 
 use crate::app::DEFAULT_IDLE_TIMEOUT;
 use crate::events;
-use crate::help::{HelpAction, HelpOverlay};
+use crate::help::{
+    HelpAction,
+    HelpOverlay,
+};
 use crate::idle::IdleTimer;
-use crate::secret_form::{Scroll, draw_secret, secret_text};
+use crate::secret_form::{
+    Scroll,
+    draw_secret,
+    secret_text,
+};
 
 /// Outcome reported back to the caller.
 #[derive(Debug)]
@@ -698,8 +752,14 @@ fn draw_wallet_picker_overlay(f: &mut ratatui::Frame, area: Rect, state: &mut Lo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hjkl_form::{Input, Key};
-    use hodl_wallet::{Wallet, vault::KdfParams};
+    use hjkl_form::{
+        Input,
+        Key,
+    };
+    use hodl_wallet::{
+        Wallet,
+        vault::KdfParams,
+    };
     use tempfile::TempDir;
 
     fn test_wallet(dir: &TempDir) -> Wallet {

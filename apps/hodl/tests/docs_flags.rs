@@ -1,7 +1,11 @@
 //! `--completions`, `--man` and `--man-dir` on the built binary.
 
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{
+    Command,
+    Output,
+    Stdio,
+};
 
 /// Run hodl with its data directory under `data_home`, which hjkl reads from
 /// `XDG_DATA_HOME` on every OS.

@@ -9,12 +9,33 @@
 //! Screens that have a form-input mode (`Send`, `Onboarding`) use `F1` instead
 //! so `?` can still be typed in form fields.
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{
+    KeyCode,
+    KeyEvent,
+};
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::layout::{
+    Alignment,
+    Constraint,
+    Direction,
+    Layout,
+    Rect,
+};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
+use ratatui::widgets::{
+    Block,
+    Borders,
+    Clear,
+    Paragraph,
+};
 
 /// What the caller should do after a key is routed to the overlay.
 #[derive(Debug, PartialEq, Eq)]
@@ -175,7 +196,13 @@ impl HelpOverlay {
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+    use crossterm::event::{
+        KeyCode,
+        KeyEvent,
+        KeyEventKind,
+        KeyEventState,
+        KeyModifiers,
+    };
 
     use super::*;
 

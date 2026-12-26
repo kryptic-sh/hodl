@@ -1,11 +1,18 @@
 //! Transaction types. Raw payloads stay opaque — chain crates own serialization.
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use crate::address::Address;
 use crate::amount::Amount;
 use crate::chain::ChainId;
-use crate::error::{Error, Result, server_text};
+use crate::error::{
+    Error,
+    Result,
+    server_text,
+};
 use crate::fee::FeeRate;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

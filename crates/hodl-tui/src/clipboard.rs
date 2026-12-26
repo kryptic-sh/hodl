@@ -4,7 +4,11 @@
 //! only see `yank(text)`. Errors are swallowed and logged via `tracing`
 //! so a clipboard failure never crashes the TUI.
 
-use hjkl_clipboard::{Clipboard, MimeType, Selection};
+use hjkl_clipboard::{
+    Clipboard,
+    MimeType,
+    Selection,
+};
 use tracing::debug;
 
 pub struct ClipboardHandle {

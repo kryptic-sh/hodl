@@ -8,23 +8,64 @@ use std::path::PathBuf;
 
 use crate::keys;
 use anyhow::Result;
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use hjkl_editor_tui::form::{FormPalette, draw_form};
-use hjkl_form::{
-    CheckboxField, Field, FieldMeta, Form, FormMode, SelectField, SubmitField, TextFieldEditor,
+use crossterm::event::{
+    Event,
+    KeyCode,
+    KeyEventKind,
+    KeyModifiers,
 };
-use hodl_config::{Config, KdfPreset, LockConfig, TorConfig, write_atomic};
+use hjkl_editor_tui::form::{
+    FormPalette,
+    draw_form,
+};
+use hjkl_form::{
+    CheckboxField,
+    Field,
+    FieldMeta,
+    Form,
+    FormMode,
+    SelectField,
+    SubmitField,
+    TextFieldEditor,
+};
+use hodl_config::{
+    Config,
+    KdfPreset,
+    LockConfig,
+    TorConfig,
+    write_atomic,
+};
 use hodl_core::proxy::parse_socks5_url;
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::layout::{
+    Alignment,
+    Constraint,
+    Direction,
+    Layout,
+    Rect,
+};
+use ratatui::style::{
+    Color,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
+use ratatui::widgets::{
+    Block,
+    Borders,
+    Paragraph,
+    Wrap,
+};
 
 use crate::events;
-use crate::help::{HelpAction, HelpOverlay};
+use crate::help::{
+    HelpAction,
+    HelpOverlay,
+};
 use crate::idle::IdleTimer;
 
 /// Action emitted to the parent app loop.

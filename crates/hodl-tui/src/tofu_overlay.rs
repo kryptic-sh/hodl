@@ -12,15 +12,39 @@
 //! the prompt does NOT silently trust an unknown cert.
 
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{
+    Mutex,
+    PoisonError,
+};
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{
+    KeyCode,
+    KeyEvent,
+};
 use hodl_config::KnownHosts;
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::layout::{
+    Alignment,
+    Constraint,
+    Direction,
+    Layout,
+    Rect,
+};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
+use ratatui::widgets::{
+    Block,
+    Borders,
+    Clear,
+    Paragraph,
+};
 
 // ── Public types ───────────────────────────────────────────────────────────
 
@@ -272,7 +296,13 @@ pub fn trust_new(
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+    use crossterm::event::{
+        KeyCode,
+        KeyEvent,
+        KeyEventKind,
+        KeyEventState,
+        KeyModifiers,
+    };
 
     use super::*;
 

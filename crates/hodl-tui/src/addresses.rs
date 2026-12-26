@@ -17,15 +17,42 @@
 //! via a pure formula (`m/{purpose}'/{coin}'/0'/{change}/{index}`) — no
 //! network access required.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
 use hodl_core::ChainId;
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Row, Table, TableState};
+use ratatui::layout::{
+    Alignment,
+    Constraint,
+    Direction,
+    Layout,
+    Rect,
+};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
+use ratatui::widgets::{
+    Block,
+    Borders,
+    Paragraph,
+    Row,
+    Table,
+    TableState,
+};
 
-use crate::account::{AccountState, AddressRow};
+use crate::account::{
+    AccountState,
+    AddressRow,
+};
 use crate::format;
 
 /// Action emitted to the parent (app.rs) when the addresses screen wants to

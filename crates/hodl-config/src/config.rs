@@ -2,11 +2,21 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use serde::de::value::MapAccessDeserializer;
-use serde::de::{Error as _, MapAccess, Visitor};
-use serde::{Deserialize, Serialize};
+use serde::de::{
+    Error as _,
+    MapAccess,
+    Visitor,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use hodl_core::ChainId;
 use hodl_core::proxy::parse_socks5_url;

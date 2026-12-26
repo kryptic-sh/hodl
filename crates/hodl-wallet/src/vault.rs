@@ -18,13 +18,34 @@
 //! KDF: Argon2id, default `m=64 MiB, t=3, p=1`. Output is the
 //! 32-byte ChaCha20-Poly1305 key.
 
-use argon2::{Algorithm, Argon2, Block, Params, Version};
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use argon2::{
+    Algorithm,
+    Argon2,
+    Block,
+    Params,
+    Version,
+};
+use chacha20poly1305::aead::{
+    Aead,
+    KeyInit,
+    Payload,
+};
+use chacha20poly1305::{
+    ChaCha20Poly1305,
+    Key,
+    Nonce,
+};
 use rand::Rng;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{
+    Zeroize,
+    ZeroizeOnDrop,
+    Zeroizing,
+};
 
-use crate::error::{Result, WalletError};
+use crate::error::{
+    Result,
+    WalletError,
+};
 
 pub const MAGIC: [u8; 8] = *b"HODLVLT\0";
 pub const VERSION: u16 = 1;

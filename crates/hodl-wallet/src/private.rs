@@ -8,10 +8,26 @@
 //! the system and administrators. A `--data-dir` elsewhere gets what its parent
 //! grants, and hodl does not change that.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, ErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fs::{
+    self,
+    File,
+    OpenOptions,
+    TryLockError,
+};
+use std::io::{
+    self,
+    ErrorKind,
+    Read,
+    Write,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
 
 /// Create `dir` and whatever is missing above it. What is there keeps its mode.
 pub fn create_dir_all(dir: &Path) -> io::Result<()> {

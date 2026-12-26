@@ -22,7 +22,12 @@ pub mod network;
 pub mod rpc;
 
 pub use chain::MoneroChain;
-pub use derive::{MoneroKeys, derive_keys, pubkey_from_secret, standard_address};
+pub use derive::{
+    MoneroKeys,
+    derive_keys,
+    pubkey_from_secret,
+    standard_address,
+};
 pub use lws::LwsClient;
 pub use network::NetworkParams;
 pub use rpc::DaemonRpcClient;

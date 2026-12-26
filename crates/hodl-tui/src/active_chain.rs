@@ -2,21 +2,58 @@
 //! `ChainId` and the user's config (endpoint type + URL + Tor toggle).
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
 
-use hodl_chain_bitcoin::electrum::{ElectrumClient, Pin, Utxo};
+use hodl_chain_bitcoin::electrum::{
+    ElectrumClient,
+    Pin,
+    Utxo,
+};
 use hodl_chain_bitcoin::{
-    AccountPublicKey, BitcoinChain, InputHint, NetworkParams as BtcNetworkParams, WalletScan,
+    AccountPublicKey,
+    BitcoinChain,
+    InputHint,
+    NetworkParams as BtcNetworkParams,
+    WalletScan,
 };
 use hodl_chain_ethereum::{
-    EthRpcClient, EthereumChain, NetworkParams as EthNetworkParams, unsigned_fields,
+    EthRpcClient,
+    EthereumChain,
+    NetworkParams as EthNetworkParams,
+    unsigned_fields,
 };
-use hodl_chain_monero::{LwsClient, MoneroChain, NetworkParams as XmrNetworkParams};
-use hodl_config::{Config, Endpoint, KnownHosts, TokenSpec, electrum_url_tls};
-use hodl_core::error::{Error, Result};
+use hodl_chain_monero::{
+    LwsClient,
+    MoneroChain,
+    NetworkParams as XmrNetworkParams,
+};
+use hodl_config::{
+    Config,
+    Endpoint,
+    KnownHosts,
+    TokenSpec,
+    electrum_url_tls,
+};
+use hodl_core::error::{
+    Error,
+    Result,
+};
 use hodl_core::http::url_host;
 use hodl_core::{
-    Address, Amount, Cancel, Chain, ChainId, FeeRate, SendParams, SignedTx, TxId, UnsignedTx,
+    Address,
+    Amount,
+    Cancel,
+    Chain,
+    ChainId,
+    FeeRate,
+    SendParams,
+    SignedTx,
+    TxId,
+    UnsignedTx,
 };
 use rand::seq::SliceRandom;
 
@@ -642,9 +679,19 @@ mod tls_server;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hodl_config::{ChainConfig, Config, Endpoint, KnownHosts, LockConfig, TorConfig};
+    use hodl_config::{
+        ChainConfig,
+        Config,
+        Endpoint,
+        KnownHosts,
+        LockConfig,
+        TorConfig,
+    };
     use std::collections::HashMap;
-    use std::io::{BufRead, Write};
+    use std::io::{
+        BufRead,
+        Write,
+    };
 
     fn config_with_endpoint(chain: ChainId, endpoint: Endpoint) -> Config {
         let mut chains = HashMap::new();

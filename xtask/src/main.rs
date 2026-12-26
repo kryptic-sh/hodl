@@ -1,4 +1,7 @@
-use clap::{Parser, Subcommand};
+use clap::{
+    Parser,
+    Subcommand,
+};
 
 #[derive(Parser, Debug)]
 #[command(name = "xtask")]

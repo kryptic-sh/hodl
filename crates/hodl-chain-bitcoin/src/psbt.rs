@@ -6,9 +6,19 @@
 //! input the purpose spends and the length of each output's script.
 
 use hodl_core::ChainId;
-use hodl_core::error::{Error, Result};
-use k256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner};
-use sha2::{Digest, Sha256};
+use hodl_core::error::{
+    Error,
+    Result,
+};
+use k256::ecdsa::{
+    Signature,
+    SigningKey,
+    signature::hazmat::PrehashSigner,
+};
+use sha2::{
+    Digest,
+    Sha256,
+};
 
 use crate::derive::Purpose;
 
@@ -1072,7 +1082,10 @@ mod tests {
     /// Self-consistency: sign legacy sighash + verify with k256 verifier.
     #[test]
     fn legacy_p2pkh_sighash_sign_and_verify() {
-        use k256::ecdsa::{VerifyingKey, signature::hazmat::PrehashVerifier};
+        use k256::ecdsa::{
+            VerifyingKey,
+            signature::hazmat::PrehashVerifier,
+        };
 
         let (key_bytes, inp) = make_legacy_input(0x50);
         let out = TxOutput {
@@ -1094,7 +1107,10 @@ mod tests {
     /// BCH FORKID sighash self-consistency: sign + verify.
     #[test]
     fn bch_sighash_sign_and_verify() {
-        use k256::ecdsa::{VerifyingKey, signature::hazmat::PrehashVerifier};
+        use k256::ecdsa::{
+            VerifyingKey,
+            signature::hazmat::PrehashVerifier,
+        };
 
         let (key_bytes, inp) = make_legacy_input(0x51);
         let out = TxOutput {
@@ -1156,7 +1172,10 @@ mod tests {
     /// verify no segwit marker and each input has a non-empty scriptSig.
     #[test]
     fn doge_sign_round_trip() {
-        use crate::derive::{Purpose, derive_xprv};
+        use crate::derive::{
+            Purpose,
+            derive_xprv,
+        };
         use crate::network::NetworkParams;
 
         let seed = [0x77u8; 64];
@@ -1342,7 +1361,10 @@ mod tests {
     /// Round-trip: sign a P2SH-P2WPKH input and verify the sighash with k256.
     #[test]
     fn p2sh_p2wpkh_sighash_sign_and_verify() {
-        use k256::ecdsa::{VerifyingKey, signature::hazmat::PrehashVerifier};
+        use k256::ecdsa::{
+            VerifyingKey,
+            signature::hazmat::PrehashVerifier,
+        };
 
         let (key_bytes, inp) = make_bip49_input(0x72);
         let pubkey_hash = inp.pubkey_hash;

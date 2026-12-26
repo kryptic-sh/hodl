@@ -5,14 +5,24 @@
 //! screen. Any keypress aborts immediately. Disable with `[ui] splash =
 //! false` in `~/.config/hodl/config.toml`.
 
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use anyhow::Result;
 use crossterm::event;
-use hjkl_splash::{Layout, Splash, default_trail_color};
+use hjkl_splash::{
+    Layout,
+    Splash,
+    default_trail_color,
+};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
-use ratatui::style::{Color, Style};
+use ratatui::style::{
+    Color,
+    Style,
+};
 
 /// Embedded art block. Single source of truth — apps/hodl re-uses this for
 /// the --help banner.
@@ -149,7 +159,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hjkl_splash::{Layout, Splash};
+    use hjkl_splash::{
+        Layout,
+        Splash,
+    };
 
     #[test]
     fn splash_constructs_without_panic() {

@@ -9,9 +9,16 @@
 //! No default endpoint is shipped. Users must configure their own
 //! self-hosted open-monero-server instance.
 
-use hodl_core::error::{Error, Result, server_text};
+use hodl_core::error::{
+    Error,
+    Result,
+    server_text,
+};
 use hodl_core::tx::TxRef;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 /// Swappable transport for testing without real HTTP.
 pub trait LwsTransport: Send + Sync {

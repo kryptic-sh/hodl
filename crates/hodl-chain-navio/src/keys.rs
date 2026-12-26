@@ -13,12 +13,25 @@
 //! A receive address is a *sub-address*: a stealth pair derived from the view
 //! key, the spend public key, and an `(account, index)` identifier.
 
-use bls12_381::{G1Affine, G1Projective, Scalar};
-use sha2::{Digest, Sha256};
+use bls12_381::{
+    G1Affine,
+    G1Projective,
+    Scalar,
+};
+use sha2::{
+    Digest,
+    Sha256,
+};
 use zeroize::Zeroize;
 
-use crate::eip2333::{derive_child_sk, derive_master_sk};
-use crate::scalar::{scalar_from_be_bytes, scalar_to_be_bytes};
+use crate::eip2333::{
+    derive_child_sk,
+    derive_master_sk,
+};
+use crate::scalar::{
+    scalar_from_be_bytes,
+    scalar_to_be_bytes,
+};
 
 /// Child index of the Navio branch under the BLS master key. Matches NAV's
 /// SLIP-44 coin type, though this is EIP-2333 derivation, not BIP-32.

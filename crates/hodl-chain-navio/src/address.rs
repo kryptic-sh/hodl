@@ -5,9 +5,16 @@
 //! testnet, `rnv` on regtest (`kernel/chainparams.cpp`, `bech32_mod_hrp`).
 
 use crate::bech32_mod::{
-    self, DOUBLE_PUBKEY_DATA_ENC_SIZE, Encoding, convert_bits_5_to_8, convert_bits_8_to_5,
+    self,
+    DOUBLE_PUBKEY_DATA_ENC_SIZE,
+    Encoding,
+    convert_bits_5_to_8,
+    convert_bits_8_to_5,
 };
-use crate::keys::{DOUBLE_PUBKEY_SIZE, DoublePublicKey};
+use crate::keys::{
+    DOUBLE_PUBKEY_SIZE,
+    DoublePublicKey,
+};
 
 /// Mainnet BLSCT address prefix.
 pub const MAINNET_HRP: &str = "nav";

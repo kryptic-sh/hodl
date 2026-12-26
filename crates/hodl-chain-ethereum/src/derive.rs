@@ -1,5 +1,12 @@
-use bip32::{ChildNumber, DerivationPath, XPrv};
-use hodl_core::error::{Error, Result};
+use bip32::{
+    ChildNumber,
+    DerivationPath,
+    XPrv,
+};
+use hodl_core::error::{
+    Error,
+    Result,
+};
 use zeroize::Zeroizing;
 
 use crate::address;

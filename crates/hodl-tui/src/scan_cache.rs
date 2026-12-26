@@ -23,14 +23,23 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::Arc;
 
 use hodl_chain_bitcoin::WalletScan;
 use hodl_core::ChainId;
 use hodl_wallet::cache as wallet_cache;
-use hodl_wallet::{boxed_secret, private};
-use tracing::{debug, warn};
+use hodl_wallet::{
+    boxed_secret,
+    private,
+};
+use tracing::{
+    debug,
+    warn,
+};
 use zeroize::Zeroizing;
 
 /// Errors surfaced from cache I/O. The TUI logs and continues — a cache
@@ -221,7 +230,10 @@ fn chain_from_slug(s: &str) -> Option<ChainId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hodl_chain_bitcoin::{BalanceSplit, UsedAddress};
+    use hodl_chain_bitcoin::{
+        BalanceSplit,
+        UsedAddress,
+    };
     use tempfile::TempDir;
 
     fn sample_scan() -> WalletScan {

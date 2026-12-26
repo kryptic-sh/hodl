@@ -6,10 +6,20 @@
 
 use core::str::FromStr;
 
-use bip32::{DerivationPath, XPrv, XPub};
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use bip32::{
+    DerivationPath,
+    XPrv,
+    XPub,
+};
+use zeroize::{
+    ZeroizeOnDrop,
+    Zeroizing,
+};
 
-use crate::error::{Result, WalletError};
+use crate::error::{
+    Result,
+    WalletError,
+};
 use crate::mnemonic::Seed;
 
 /// Extended private key wrapper. The underlying `XPrv` already zeroizes its

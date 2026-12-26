@@ -1,6 +1,9 @@
 //! Fee rate types.
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use crate::chain::ChainId;
 

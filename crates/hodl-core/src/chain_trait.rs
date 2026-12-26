@@ -1,13 +1,21 @@
 //! The `Chain` trait and opaque key type that chain crates implement.
 
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{
+    Zeroize,
+    ZeroizeOnDrop,
+};
 
 use crate::address::Address;
 use crate::amount::Amount;
 use crate::chain::ChainId;
 use crate::error::Result;
 use crate::fee::FeeRate;
-use crate::tx::{SignedTx, TxId, TxRef, UnsignedTx};
+use crate::tx::{
+    SignedTx,
+    TxId,
+    TxRef,
+    UnsignedTx,
+};
 
 /// Opaque 32-byte private key. Zeroized on drop.
 ///

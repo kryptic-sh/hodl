@@ -5,7 +5,10 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{
+    Command,
+    Stdio,
+};
 
 /// Run hodl with its config and data under `home`, and a config that does not
 /// load: it stops once the data directory is dealt with, before the TUI.

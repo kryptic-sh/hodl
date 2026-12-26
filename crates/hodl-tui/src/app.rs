@@ -4,34 +4,94 @@
 //! Lock → (unlock) → Accounts → Receive / Settings.
 //! Re-entering Lock from any screen is a re-lock, not a quit.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
-use crossterm::event::{Event, KeyEventKind, MouseEventKind};
+use anyhow::{
+    Result,
+    anyhow,
+};
+use crossterm::event::{
+    Event,
+    KeyEventKind,
+    MouseEventKind,
+};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 
-use hodl_config::{AddressBook, Config, ConfigError, KnownHosts};
+use hodl_config::{
+    AddressBook,
+    Config,
+    ConfigError,
+    KnownHosts,
+};
 use hodl_core::ChainId;
-use hodl_wallet::{UnlockedWallet, Wallet};
+use hodl_wallet::{
+    UnlockedWallet,
+    Wallet,
+};
 
-use crate::account::{self, AccountAction, AccountState};
-use crate::address_book::{self, AddressBookAction, AddressBookState};
-use crate::addresses::{self, AddressesAction, AddressesState};
+use crate::account::{
+    self,
+    AccountAction,
+    AccountState,
+};
+use crate::address_book::{
+    self,
+    AddressBookAction,
+    AddressBookState,
+};
+use crate::addresses::{
+    self,
+    AddressesAction,
+    AddressesState,
+};
 use crate::broadcasts::LeftBroadcasts;
 use crate::clipboard::ClipboardHandle;
 use crate::events;
-use crate::help::{HelpAction, HelpOverlay};
+use crate::help::{
+    HelpAction,
+    HelpOverlay,
+};
 use crate::idle::IdleTimer;
-use crate::lock::{self, Outcome as LockOutcome};
-use crate::onboarding::{self, OnboardingMode, OnboardingOutcome, OnboardingState};
-use crate::receive::{self, ReceiveAction, ReceiveState};
+use crate::lock::{
+    self,
+    Outcome as LockOutcome,
+};
+use crate::onboarding::{
+    self,
+    OnboardingMode,
+    OnboardingOutcome,
+    OnboardingState,
+};
+use crate::receive::{
+    self,
+    ReceiveAction,
+    ReceiveState,
+};
 use crate::scan_cache::ScanCache;
-use crate::send::{self, SendAction, SendState};
-use crate::settings::{self, SettingsAction, SettingsState};
-use crate::tofu_overlay::{TofuAction, TofuOverlay, trust_new};
+use crate::send::{
+    self,
+    SendAction,
+    SendState,
+};
+use crate::settings::{
+    self,
+    SettingsAction,
+    SettingsState,
+};
+use crate::tofu_overlay::{
+    TofuAction,
+    TofuOverlay,
+    trust_new,
+};
 
 /// Idle timeout used when the config sets `idle_timeout_secs` to zero.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -1178,7 +1238,10 @@ mod tests {
     use hodl_core::Cancel;
 
     use super::*;
-    use crate::broadcasts::{BroadcastOutcome, pending};
+    use crate::broadcasts::{
+        BroadcastOutcome,
+        pending,
+    };
 
     fn app(data_root: &Path) -> App {
         App {

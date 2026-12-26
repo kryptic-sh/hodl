@@ -1,9 +1,15 @@
 //! Stopping the network traffic of a background worker.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering,
+};
 
-use crate::error::{Error, Result};
+use crate::error::{
+    Error,
+    Result,
+};
 
 /// A flag that a worker's network clients check before every connection and
 /// request. Clones share it.

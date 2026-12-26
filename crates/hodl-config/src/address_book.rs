@@ -1,13 +1,22 @@
 //! Address book stored in `address_book.toml` alongside `config.toml`.
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use hodl_core::ChainId;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use crate::config::LEGACY_CHAIN_KEYS;
 use crate::error::ConfigError;
-use crate::file::{load_toml, write_atomic};
+use crate::file::{
+    load_toml,
+    write_atomic,
+};
 
 /// A named recipient address.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -47,7 +56,10 @@ impl<'de> Deserialize<'de> for ContactChain {
     where
         D: serde::Deserializer<'de>,
     {
-        use serde::de::{Error as _, IntoDeserializer};
+        use serde::de::{
+            Error as _,
+            IntoDeserializer,
+        };
 
         let name = String::deserialize(de)?;
         let parsed: Result<ChainId, serde::de::value::Error> =

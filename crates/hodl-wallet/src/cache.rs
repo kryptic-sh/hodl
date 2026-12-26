@@ -20,13 +20,27 @@
 //! AAD = the 6-byte header (magic|version) — any tampering with the
 //! magic/version invalidates the tag.
 
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use chacha20poly1305::aead::{
+    Aead,
+    KeyInit,
+    Payload,
+};
+use chacha20poly1305::{
+    ChaCha20Poly1305,
+    Key,
+    Nonce,
+};
 use rand::Rng;
-use sha2::{Digest, Sha256};
+use sha2::{
+    Digest,
+    Sha256,
+};
 use zeroize::Zeroizing;
 
-use crate::error::{Result, WalletError};
+use crate::error::{
+    Result,
+    WalletError,
+};
 
 pub const MAGIC: [u8; 4] = *b"HCAC";
 pub const VERSION: u16 = 1;

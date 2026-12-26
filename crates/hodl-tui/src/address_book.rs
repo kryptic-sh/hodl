@@ -10,16 +10,55 @@ use std::sync::atomic::AtomicBool;
 use std::thread::JoinHandle;
 
 use crate::keys;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use hjkl_form::{Field, FieldMeta, Form, FormMode, TextFieldEditor};
-use hjkl_picker::{PickerAction, PickerEvent, PickerLogic};
-use hodl_config::{AddressBook, Contact};
+use crossterm::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
+use hjkl_form::{
+    Field,
+    FieldMeta,
+    Form,
+    FormMode,
+    TextFieldEditor,
+};
+use hjkl_picker::{
+    PickerAction,
+    PickerEvent,
+    PickerLogic,
+};
+use hodl_config::{
+    AddressBook,
+    Contact,
+};
 use hodl_core::ChainId;
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row, Table, TableState, Wrap};
+use ratatui::layout::{
+    Alignment,
+    Constraint,
+    Direction,
+    Layout,
+    Rect,
+};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
+use ratatui::widgets::{
+    Block,
+    Borders,
+    Clear,
+    Paragraph,
+    Row,
+    Table,
+    TableState,
+    Wrap,
+};
 
 /// Action emitted to the parent (app.rs) when the address book wants to close.
 #[derive(Debug)]

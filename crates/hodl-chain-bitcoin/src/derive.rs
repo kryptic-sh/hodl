@@ -1,6 +1,14 @@
-use bip32::{ChildNumber, DerivationPath, XPrv, XPub};
+use bip32::{
+    ChildNumber,
+    DerivationPath,
+    XPrv,
+    XPub,
+};
 use hodl_core::ChainId;
-use hodl_core::error::{Error, Result};
+use hodl_core::error::{
+    Error,
+    Result,
+};
 
 use crate::address;
 use crate::network::NetworkParams;

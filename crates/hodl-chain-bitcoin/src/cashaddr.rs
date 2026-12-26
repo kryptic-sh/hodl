@@ -225,7 +225,10 @@ pub fn p2sh_cashaddr(hash160: &[u8; 20], hrp: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hodl_core::error::{Error, Result};
+    use hodl_core::error::{
+        Error,
+        Result,
+    };
 
     /// Verify a CashAddr address by re-computing its polymod checksum.
     ///

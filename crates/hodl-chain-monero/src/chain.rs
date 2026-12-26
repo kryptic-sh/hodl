@@ -6,13 +6,29 @@
 //! build_tx and sign return clear errors — ring signatures, bulletproofs, and
 //! output stealth address construction are post-v1.
 
-use hodl_core::error::{Error, Result};
+use hodl_core::error::{
+    Error,
+    Result,
+};
 use hodl_core::{
-    Address, Amount, Chain, ChainId, FeeRate, PrivateKeyBytes, SendParams, SignedTx, TxId, TxRef,
+    Address,
+    Amount,
+    Chain,
+    ChainId,
+    FeeRate,
+    PrivateKeyBytes,
+    SendParams,
+    SignedTx,
+    TxId,
+    TxRef,
     UnsignedTx,
 };
 
-use crate::derive::{derive_keys, pubkey_from_secret, standard_address};
+use crate::derive::{
+    derive_keys,
+    pubkey_from_secret,
+    standard_address,
+};
 use crate::lws::LwsClient;
 use crate::network::NetworkParams;
 use crate::rpc::DaemonRpcClient;

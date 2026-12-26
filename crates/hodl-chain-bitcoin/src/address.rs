@@ -1,8 +1,14 @@
 use bip32::XPub;
 use hodl_core::ChainId;
-use hodl_core::error::{Error, Result};
+use hodl_core::error::{
+    Error,
+    Result,
+};
 use ripemd::Ripemd160;
-use sha2::{Digest, Sha256};
+use sha2::{
+    Digest,
+    Sha256,
+};
 
 use crate::cashaddr;
 use crate::network::NetworkParams;

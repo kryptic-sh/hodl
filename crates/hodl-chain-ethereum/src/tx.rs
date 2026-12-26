@@ -8,10 +8,23 @@
 //!   List payload len > 55  → 0xf7+len_of_len || big-endian(len) || payload
 //!   Integers               → minimal big-endian bytes (zero → empty)
 
-use hodl_core::error::{Error, Result};
-use k256::ecdsa::{RecoveryId, Signature, SigningKey};
-use serde::{Deserialize, Serialize};
-use tiny_keccak::{Hasher, Keccak};
+use hodl_core::error::{
+    Error,
+    Result,
+};
+use k256::ecdsa::{
+    RecoveryId,
+    Signature,
+    SigningKey,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use tiny_keccak::{
+    Hasher,
+    Keccak,
+};
 
 /// EIP-1559 (type 0x02) unsigned transaction fields.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,7 +184,10 @@ pub fn sign(tx: &Eip1559Tx, key: &[u8; 32]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k256::ecdsa::{VerifyingKey, signature::hazmat::PrehashVerifier};
+    use k256::ecdsa::{
+        VerifyingKey,
+        signature::hazmat::PrehashVerifier,
+    };
 
     #[test]
     fn rlp_list_encoding() {

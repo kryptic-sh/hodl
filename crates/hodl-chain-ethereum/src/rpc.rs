@@ -1,10 +1,20 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
 
 use hodl_core::Cancel;
-use hodl_core::error::{Error, Result, server_text};
+use hodl_core::error::{
+    Error,
+    Result,
+    server_text,
+};
 use hodl_core::http::url_host;
-use serde_json::{Value, json};
+use serde_json::{
+    Value,
+    json,
+};
 
 /// Swappable transport — lets tests inject a mock without touching ureq.
 pub trait JsonRpcTransport: Send + Sync {

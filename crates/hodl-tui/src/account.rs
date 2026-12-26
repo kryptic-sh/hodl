@@ -31,27 +31,82 @@
 //! sub-view (`d`) opens as soon as the partial scan has any used address.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{
+    self,
+    Receiver,
+    TryRecvError,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
 use std::thread::JoinHandle;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use hjkl_picker::{PickerAction, PickerEvent, PickerLogic};
-use hodl_chain_bitcoin::{UsedAddress, WalletScan};
-use hodl_config::{Config, KnownHosts, TokenSpec};
-use hodl_core::{Address, Cancel, CancelOnDrop, Chain, ChainId};
+use crossterm::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
+use hjkl_picker::{
+    PickerAction,
+    PickerEvent,
+    PickerLogic,
+};
+use hodl_chain_bitcoin::{
+    UsedAddress,
+    WalletScan,
+};
+use hodl_config::{
+    Config,
+    KnownHosts,
+    TokenSpec,
+};
+use hodl_core::{
+    Address,
+    Cancel,
+    CancelOnDrop,
+    Chain,
+    ChainId,
+};
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::layout::{
+    Alignment,
+    Constraint,
+    Direction,
+    Layout,
+    Rect,
+};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
+use ratatui::widgets::{
+    Block,
+    Borders,
+    Paragraph,
+    Wrap,
+};
 use tracing::debug;
 
 use hodl_wallet::UnlockedWallet;
 
-use crate::active_chain::{ActiveChain, ScanKeys, derivation_path, first_address};
+use crate::active_chain::{
+    ActiveChain,
+    ScanKeys,
+    derivation_path,
+    first_address,
+};
 use crate::format;
 use crate::tofu_overlay::TofuMismatchInfo;
 
@@ -119,7 +174,11 @@ enum ScanEvent {
     AddressCompleted { address: String },
 }
 
-use crate::retry::{self, AttemptResult, MAX_ATTEMPTS as MAX_SCAN_ATTEMPTS};
+use crate::retry::{
+    self,
+    AttemptResult,
+    MAX_ATTEMPTS as MAX_SCAN_ATTEMPTS,
+};
 
 /// Metadata for an address whose balance fetch is currently in progress.
 pub struct InFlightAddress {
@@ -1356,11 +1415,21 @@ mod tests {
     /// scan may send nothing after that, here or on a new connection.
     #[test]
     fn a_cancelled_scan_makes_no_further_request_or_connection() {
-        use std::io::{BufRead, BufReader, Write};
-        use std::net::{TcpListener, TcpStream};
+        use std::io::{
+            BufRead,
+            BufReader,
+            Write,
+        };
+        use std::net::{
+            TcpListener,
+            TcpStream,
+        };
         use std::time::Duration;
 
-        use hodl_config::{ChainConfig, Endpoint};
+        use hodl_config::{
+            ChainConfig,
+            Endpoint,
+        };
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

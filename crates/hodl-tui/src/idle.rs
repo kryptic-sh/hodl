@@ -1,8 +1,15 @@
 //! The idle deadline a screen locks or hides itself by.
 
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{
+    Duration,
+    Instant,
+    SystemTime,
+};
 
-use crossterm::event::{Event, KeyEventKind};
+use crossterm::event::{
+    Event,
+    KeyEventKind,
+};
 
 /// When the last key came, and how long the next one may take.
 ///

@@ -2,18 +2,47 @@
 //! is drawn.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{
+    Duration,
+    Instant,
+    SystemTime,
+};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
 use hodl_core::ChainId;
 use hodl_wallet::mnemonic::Seed;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::style::{
+    Color,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
+use ratatui::widgets::{
+    Block,
+    Borders,
+    Clear,
+    Paragraph,
+    Wrap,
+};
 
-use super::{BroadcastPayload, Phase, SendState, start_broadcast};
-use crate::active_chain::{PreparedSend, Summary, coin_amount};
+use super::{
+    BroadcastPayload,
+    Phase,
+    SendState,
+    start_broadcast,
+};
+use crate::active_chain::{
+    PreparedSend,
+    Summary,
+    coin_amount,
+};
 
 /// How long a built send may wait for its yes before it is built again, with
 /// the fee asked for anew.

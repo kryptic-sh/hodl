@@ -6,9 +6,21 @@
 //! hodl's own boundary, instead of through `hjkl-engine-tui` and
 //! `hjkl-picker-tui`.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use hjkl_form::{Field, Form, Input, Key};
-use hjkl_picker::{Picker, PickerEvent};
+use crossterm::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
+use hjkl_form::{
+    Field,
+    Form,
+    Input,
+    Key,
+};
+use hjkl_picker::{
+    Picker,
+    PickerEvent,
+};
 
 /// `'formatoptions'` for every text field: continue comments, never wrap typed
 /// text. hjkl's default gained `t` in 0.45, which breaks a line at
@@ -139,7 +151,10 @@ mod tests {
 
     /// Type `text` into a fresh form holding one text field, and read it back.
     fn type_into_field(rows: u16, text: &str) -> String {
-        use hjkl_form::{FieldMeta, TextFieldEditor};
+        use hjkl_form::{
+            FieldMeta,
+            TextFieldEditor,
+        };
 
         let field = TextFieldEditor::with_meta(FieldMeta::new("field"), rows);
         let field = if rows <= 1 {

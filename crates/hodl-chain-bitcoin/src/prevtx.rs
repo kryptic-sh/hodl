@@ -3,7 +3,10 @@
 //! Nothing here trusts a length the bytes claim: each is held to what is there
 //! before it is used, and nothing is allocated for it.
 
-use crate::psbt::{Outpoint, dsha256};
+use crate::psbt::{
+    Outpoint,
+    dsha256,
+};
 
 /// What [`output_of`] says of bytes that are not one whole transaction.
 pub(crate) const UNREADABLE: &str = "its previous transaction cannot be read";

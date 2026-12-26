@@ -4,10 +4,19 @@
 //! This ensures all wallets created before this feature shipped keep working
 //! without any migration step.
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
-use crate::error::{Result, WalletError};
-use crate::{private, storage};
+use crate::error::{
+    Result,
+    WalletError,
+};
+use crate::{
+    private,
+    storage,
+};
 
 /// Persisted metadata stored alongside each vault file.
 ///

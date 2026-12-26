@@ -27,16 +27,28 @@ pub mod settings;
 pub mod splash;
 pub mod tofu_overlay;
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::time::Duration;
 
 use anyhow::Result;
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{
+    DisableMouseCapture,
+    EnableMouseCapture,
+};
 use crossterm::execute;
 use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    EnterAlternateScreen,
+    LeaveAlternateScreen,
+    disable_raw_mode,
+    enable_raw_mode,
 };
-use hodl_config::{AddressBook, Config};
+use hodl_config::{
+    AddressBook,
+    Config,
+};
 use hodl_wallet::private;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;

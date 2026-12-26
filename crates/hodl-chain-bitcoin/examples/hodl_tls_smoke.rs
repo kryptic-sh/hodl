@@ -12,7 +12,10 @@
 //! code the fingerprint would be loaded from `known_hosts.toml` and passed as
 //! `Some(fp)`.
 
-use hodl_chain_bitcoin::electrum::{ElectrumClient, Pin};
+use hodl_chain_bitcoin::electrum::{
+    ElectrumClient,
+    Pin,
+};
 
 fn main() {
     let mut exit_code = 0;

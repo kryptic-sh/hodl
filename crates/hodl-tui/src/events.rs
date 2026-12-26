@@ -2,9 +2,16 @@
 //! that a screen's own loop can be driven.
 
 #[cfg(not(test))]
-pub(crate) use crossterm::event::{poll, read};
+pub(crate) use crossterm::event::{
+    poll,
+    read,
+};
 #[cfg(test)]
-pub(crate) use script::{poll, push, read};
+pub(crate) use script::{
+    poll,
+    push,
+    read,
+};
 
 #[cfg(test)]
 mod script {
