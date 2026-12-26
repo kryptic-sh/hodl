@@ -88,7 +88,7 @@ not about what's blocking.
 
 ## Style
 
-- `cargo fmt --all` + `cargo clippy --workspace --all-targets -- -D warnings` +
+- `cargo fmtv` + `cargo clippy --workspace --all-targets -- -D warnings` +
   `cargo test --workspace` + `cargo deny check` clean before commit.
 - No emojis in code or commits unless the user explicitly asks.
 - Default to writing no comments. Reserve them for non-obvious invariants (the
@@ -192,6 +192,14 @@ Rust code is always idiomatic.
 
 - Write code that rustfmt and clippy leave alone, and follow the Rust API
   Guidelines. Use the newest stable edition the MSRV allows.
+- Imports have one item per line, through the alias
+  `fmtv = "fmt --all -- --config imports_layout=Vertical"` in
+  `.cargo/config.toml`: format with `cargo fmtv`, check with
+  `cargo fmtv --check`, and never run a plain `cargo fmt`, which undoes it.
+  Stable ignores the option in `rustfmt.toml`, so pass the same `--config` to a
+  bare `rustfmt`. For a separate workspace, run the alias inside it. An existing
+  repository keeps plain `cargo fmt` until a commit of its own adds the alias,
+  reformats and switches CI.
 - The shared clippy lints go in `[workspace.lints.clippy]`, with
   `lints.workspace = true` in each member (`[lints.clippy]` for a single crate),
   beside any the repository adds: `deny` for `or_fun_call` and
@@ -419,7 +427,7 @@ CI uses the latest stable toolchain, not the `rust-toolchain.toml` pin, with
 `RUSTFLAGS="-D warnings"`. The Linux job runs:
 
 ```bash
-cargo fmt --all -- --check
+cargo fmtv --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy --workspace --all-targets --locked --all-features -- -D warnings
 cargo build --workspace --locked
@@ -444,7 +452,8 @@ tests and those flags.
   default and release build: CI lints it on Linux only and never tests it. See
   [the backlog item](docs/backlog/keyring-support.md) before touching it.
 - `rustfmt.toml` names edition 2021 while the workspace is on 2024: format with
-  `cargo fmt`, or pass `--edition 2024` to `rustfmt`.
+  `cargo fmtv`, or pass `--edition 2024 --config imports_layout=Vertical` to
+  `rustfmt`.
 - `--completions`, `--man` and `--man-dir` are run by packaging jobs and must
   not create or read the data directory.
 - hodl defines no environment variables of its own.
