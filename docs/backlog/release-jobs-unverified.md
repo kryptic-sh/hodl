@@ -17,4 +17,4 @@ first to exercise them and had not finished when this was written.
 
 To do: check that run by hand: the `.apk` is on the release, the notes are the
 changelog section, and the AUR and tap pushes ran in the `release` environment.
-`release-verify` (kryptic-sh/actions plan 04) is not built.
+`release-verify`, planned in kryptic-sh/actions, is not built.

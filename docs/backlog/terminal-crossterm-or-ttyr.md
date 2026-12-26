@@ -15,5 +15,5 @@ Options:
 - Keep crossterm, the conversion module and the skip.
 
 Recommendation: keep crossterm for now, because the conversion is one small
-module and the move rewrites the event loops that the refactor plan
-([01](../plan/01-refactor.md)) cuts.
+module and the move rewrites the event loops that the
+[refactor plan](../plan/refactor.md) cuts.
