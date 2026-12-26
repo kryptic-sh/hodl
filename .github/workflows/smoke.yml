@@ -8,9 +8,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-concurrency:
-  group: electrum-smoke
-  cancel-in-progress: false
+# No concurrency group: nightly and manual runs never replace each other.
 
 permissions:
   contents: read
