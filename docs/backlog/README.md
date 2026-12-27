@@ -37,6 +37,7 @@ deletes its file and its line.
 
 ## Dependencies
 
+- [Move off `keyring` 3](keyring-upgrade.md)
 - [Two RustCrypto generations are in the tree](rustcrypto-generations.md)
 - [A SOCKS5 proxy that never answers keeps a thread](socks-proxy-thread.md)
 - [Moving past `ureq` 3.5 needs a rustls crypto provider choice](ureq-aws-lc-rs.md)

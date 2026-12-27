@@ -1,0 +1,12 @@
+# cargo-audit's configuration, read when it runs from the repository root. It
+# reads all of Cargo.lock, crates no build turns on too, which cargo-deny leaves
+# out; a crate that a build does use belongs in `deny.toml`'s list as well.
+
+[advisories]
+ignore = [
+    # `zbus` 4 is only in Cargo.lock: `keyring` 3's `crypto-rust` feature names
+    # `secret-service` 4, which no build turns on (hodl uses
+    # `sync-secret-service`, over libdbus). Remove once hodl is off `keyring` 3
+    # (docs/backlog/keyring-upgrade.md).
+    "RUSTSEC-2026-0724",
+]

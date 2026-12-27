@@ -55,7 +55,8 @@ jobs:
       - uses: actions/checkout@v7
       # `cargo audit` reads all of Cargo.lock, crates no build turns on too. A
       # vulnerability in one still fails this job: update that crate in the
-      # lockfile.
+      # lockfile or, where no fix exists, ignore it in `.cargo/audit.toml` with
+      # the reason.
       - id: checks
         uses: kryptic-sh/actions/rust-checks@b4fe760810d1fc982e8ca6da192e37d725064587 # v0.11.0
         with:
